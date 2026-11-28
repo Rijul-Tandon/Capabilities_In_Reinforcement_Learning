@@ -66,7 +66,7 @@ class QNetwork(nn.Module):
         self.head = nn.Sequential(nn.Linear(64 * 7 * 7, 512), nn.ReLU(), nn.Linear(512, num_actions))
 
     def forward(self, observations):
-        return self.head(self.features(observations.float() / 255.0))
+        return self.head(self.features(observations.float() / 255.0))      # uint8 pixels 0..255 -> [0, 1]
 
 
 class ReplayBuffer:
@@ -77,7 +77,7 @@ class ReplayBuffer:
         self.device = device
         self.position = 0       # where the next transition is written
         self.size = 0           # number of transitions stored so far (at most capacity)
-        self.observations = np.zeros((capacity, *observation_shape), dtype=np.uint8)
+        self.observations = np.zeros((capacity, *observation_shape), dtype=np.uint8)       # frames stay uint8: 4x less memory than float32
         self.actions = np.zeros(capacity, dtype=np.int64)
         self.rewards = np.zeros(capacity, dtype=np.float32)
         self.next_observations = np.zeros((capacity, *observation_shape), dtype=np.uint8)
@@ -89,11 +89,11 @@ class ReplayBuffer:
         self.rewards[self.position] = reward
         self.next_observations[self.position] = np.asarray(next_observation)
         self.terminated[self.position] = terminated
-        self.position = (self.position + 1) % self.capacity
+        self.position = (self.position + 1) % self.capacity      # wrap around: the oldest transition is overwritten
         self.size = min(self.size + 1, self.capacity)
 
     def sample(self, batch_size):
-        buffer_indices = np.random.randint(self.size, size=batch_size)
+        buffer_indices = np.random.randint(self.size, size=batch_size)      # uniform in 0 .. size - 1, with replacement
         return (
             torch.as_tensor(self.observations[buffer_indices], device=self.device),
             torch.as_tensor(self.actions[buffer_indices], device=self.device),
@@ -105,7 +105,9 @@ class ReplayBuffer:
 
 def make_env(env_id, seed):
     """Standard Atari preprocessing: frame skip 4, grayscale 84x84, 4 stacked frames; the game's minimal action set."""
+    # frameskip=1 in the game itself, because AtariPreprocessing does the frame skipping itself
     env = gym.make(env_id, frameskip=1)
+    # scale_obs=False keeps uint8 pixels; the network divides by 255 itself
     env = gym.wrappers.AtariPreprocessing(env, frame_skip=4, screen_size=84, grayscale_obs=True, scale_obs=False)
     env = gym.wrappers.FrameStackObservation(env, 4)
     env.action_space.seed(seed)     # makes the random actions repeatable for a given seed

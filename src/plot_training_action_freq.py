@@ -33,20 +33,18 @@ def find_run_dirs(results_dir, env_id, exp_name):
 
 
 def load_counts(run_dir, file_suffix, stage_index):
-    """Action counts of one run, shape (width, height, 4 directions, num_actions).
-
-    file_suffix selects the time window; a run without that file falls back to the counts of the whole training.
-    stage_index selects one task stage of the saved (width, height, 4, num_actions, 3 stages) array; None sums the stages.
-    """
+    """Action counts of one run, shape (width, height, 4 directions, num_actions)."""
+    # file_suffix selects the time window; a run without that file falls back to the counts of the whole training
     counts_path = run_dir / f"state_action_counts{file_suffix}.npy"
     if not counts_path.exists():
         counts_path = run_dir / "state_action_counts.npy"
     counts = np.load(counts_path)
+    # the trainer saves (width, height, 4, num_actions, 3 stages): keep one stage, or sum the stages when stage_index is None
     if counts.ndim == 5:
         if stage_index is not None and stage_index < counts.shape[4]:
             return counts[:, :, :, :, stage_index]
         return counts.sum(axis=-1)
-    return counts
+    return counts       # counts saved without a stage axis are returned as they are
 
 
 def percentage(part, total):
@@ -54,11 +52,9 @@ def percentage(part, total):
 
 
 def irrelevant_action_percentages(counts, wall_mask, key_positions, door_positions, names):
-    """Percentages of irrelevant actions in one counts array (width, height, 4 directions, num_actions).
-
-    Returns the percentages (keys: PERCENTAGE_NAMES) and the number of wall bumps for each facing direction.
-    """
+    """Percentages of irrelevant actions in one counts array (width, height, 4 directions, num_actions)."""
     width, height = wall_mask.shape
+    # position of each action on the last axis of counts; -1 when the action set of the run does not contain it
     forward_index = names.index("forward") if "forward" in names else -1
     pickup_index = names.index("pickup") if "pickup" in names else -1
     toggle_index = names.index("toggle") if "toggle" in names else -1
@@ -74,16 +70,16 @@ def irrelevant_action_percentages(counts, wall_mask, key_positions, door_positio
                 continue
             for direction in range(4):
                 step_x, step_y = DIRECTION_OFFSETS[direction]
-                front_x, front_y = x + step_x, y + step_y
+                front_x, front_y = x + step_x, y + step_y       # the cell the agent faces: every action acts on it
                 faces_wall = front_x < 0 or front_x >= width or front_y < 0 or front_y >= height or wall_mask[front_x, front_y]
                 if forward_index != -1 and faces_wall:
-                    wall_bumps[direction] += int(counts[x, y, direction, forward_index])
+                    wall_bumps[direction] += int(counts[x, y, direction, forward_index])        # "forward" into a wall
                 if pickup_index != -1 and (front_x, front_y) not in key_positions:
-                    suboptimal_pickups += int(counts[x, y, direction, pickup_index])
+                    suboptimal_pickups += int(counts[x, y, direction, pickup_index])            # "pickup" with no key in front
                 if toggle_index != -1 and (front_x, front_y) not in door_positions:
-                    suboptimal_toggles += int(counts[x, y, direction, toggle_index])
+                    suboptimal_toggles += int(counts[x, y, direction, toggle_index])            # "toggle" with no door in front
                 if drop_index != -1:
-                    suboptimal_drops += int(counts[x, y, direction, drop_index])
+                    suboptimal_drops += int(counts[x, y, direction, drop_index])                # every "drop" counts as irrelevant
 
     total_actions = int(counts.sum())
     total_wall_bumps = sum(wall_bumps.values())
@@ -94,11 +90,11 @@ def irrelevant_action_percentages(counts, wall_mask, key_positions, door_positio
         "pct_suboptimal_toggles": percentage(suboptimal_toggles, total_actions),
         "pct_suboptimal_drops": percentage(suboptimal_drops, total_actions),
     }
-    wall_bumps_by_direction = {}
+    wall_bumps_by_direction = {}        # direction name -> count; directions without a bump are left out
     for direction in range(4):
         if wall_bumps[direction] > 0:
             wall_bumps_by_direction[DIRECTION_NAMES[direction]] = wall_bumps[direction]
-    return percentages, wall_bumps_by_direction
+    return percentages, wall_bumps_by_direction     # percentages has the keys of PERCENTAGE_NAMES
 
 
 def build_analysis_report(env_id, results_dir, action_set):
@@ -111,6 +107,7 @@ def build_analysis_report(env_id, results_dir, action_set):
     if not seeds:
         return None
 
+    # this environment is never stepped: it is only reset, to read the map layout of each seed
     env = make_env(env_id, seeds[0], action_set, max_steps=10)
     width, height = env.unwrapped.width, env.unwrapped.height
     names = action_names(env_id, action_set, env.action_space.n)
@@ -186,6 +183,7 @@ def build_analysis_report(env_id, results_dir, action_set):
 
             for agent_key in ("rs_ddqn", "lp_ddqn"):
                 if "baseline" in mean_pct_irrelevant and agent_key in mean_pct_irrelevant:
+                    # absolute: baseline % minus agent %, in percentage points; relative: that reduction as a share of the baseline %
                     reduction = mean_pct_irrelevant["baseline"] - mean_pct_irrelevant[agent_key]
                     stage_summary[f"{agent_key}_improvement"] = {
                         "absolute_reduction_pct_points": round(reduction, 2),

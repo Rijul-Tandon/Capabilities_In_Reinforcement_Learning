@@ -16,6 +16,7 @@ from scipy.stats import norm, wilcoxon
 def discover_runs(results_dir, env_id, exp_name):
     """{seed: path of the episode log} for the runs of one agent on one environment (the latest run of each seed)."""
     episode_logs = {}
+    # the folders are read in sorted order, so for each seed the run that is read last is the one kept
     for run_dir in sorted(Path(results_dir).glob(f"{env_id}__{exp_name}*")):
         config_path = run_dir / "config.json"
         episode_path = run_dir / "episodes.csv"
@@ -33,15 +34,12 @@ def discover_runs(results_dir, env_id, exp_name):
 
 
 def final_performance(episode_path, last_pct, last_n_episodes):
-    """Mean episodic return and goal rate of one run over the end of its training.
-
-    The end of training is the last `last_pct` fraction of the training steps, or the last `last_n_episodes`
-    episodes when that number is given.
-    """
+    """Mean episodic return and goal rate of one run over the end of its training."""
     episodes = []
     with open(episode_path, "r", encoding="utf-8") as episode_file:
         for row in csv.DictReader(episode_file):
             episodes.append({
+                # a log without a step column uses the episode number as its step
                 "global_step": float(row.get("global_step", len(episodes))),
                 "episodic_return": float(row["episodic_return"]),
                 "goal_reached": float(row["goal_reached"]),
@@ -49,12 +47,15 @@ def final_performance(episode_path, last_pct, last_n_episodes):
     if not episodes:
         return {"mean_reward": np.nan, "mean_goal_rate": np.nan, "eval_episodes": 0}
 
+    # "The end of training" is the last `last_n_episodes` episodes when that number is given
     if last_n_episodes is not None and last_n_episodes > 0:
         final_episodes = episodes[-last_n_episodes:]
     else:
+        # otherwise it is the episodes that ended in the last `last_pct` fraction of the training steps
         last_step = max(episode["global_step"] for episode in episodes)
         cutoff_step = last_step * (1.0 - last_pct)
         final_episodes = [episode for episode in episodes if episode["global_step"] >= cutoff_step]
+        # safety net: if no episode passes the cutoff, take the last `last_pct` fraction of the episodes instead
         if not final_episodes:
             final_episodes = episodes[-max(1, int(len(episodes) * last_pct)):]
 
@@ -66,33 +67,32 @@ def final_performance(episode_path, last_pct, last_n_episodes):
 
 
 def compare_metric(baseline_values, shaped_values):
-    """Baseline vs shaped agent on one metric, given one value per matched seed (same seed order in both lists).
-
-    Returns the mean and SD of each agent, the relative improvement of the shaped agent, and the two-sided
-    Wilcoxon signed-rank test on the paired values: statistic W, p-value, Z and effect size r = |Z| / sqrt(N).
-    """
+    """Baseline vs shaped agent on one metric, given one value per matched seed (same seed order in both lists)."""
     baseline = np.array(baseline_values)
     shaped = np.array(shaped_values)
 
     baseline_mean = np.mean(baseline_values)
     shaped_mean = np.mean(shaped_values)
+    # relative improvement of the shaped agent; abs() keeps the sign right when the baseline mean is negative
     if baseline_mean != 0:
         pct_improvement = (shaped_mean - baseline_mean) / abs(baseline_mean) * 100
     else:
         pct_improvement = 0.0
 
+    # Two-sided Wilcoxon signed-rank test on the paired values: each seed gives one (baseline, shaped) pair
     if np.all(shaped - baseline == 0):
         # both agents have the same value on every seed: the test is undefined
         statistic, p_value, z_score, effect_size = np.nan, 1.0, 0.0, 0.0
     else:
+        # the exact p-value suits the few seeds here; if SciPy rejects that method, its automatic choice is used
         try:
             test = wilcoxon(baseline, shaped, alternative="two-sided", method="exact")
         except ValueError:
             test = wilcoxon(baseline, shaped, alternative="two-sided")
-        statistic = test.statistic
+        statistic = test.statistic                  # W
         p_value = test.pvalue
         z_score = norm.ppf(1 - p_value / 2)         # the normal quantile that has this two-sided p-value
-        effect_size = round(abs(z_score) / np.sqrt(len(baseline)), 4)
+        effect_size = round(abs(z_score) / np.sqrt(len(baseline)), 4)      # r = |Z| / sqrt(N), N = number of seeds
         z_score = round(z_score, 4)
 
     if p_value < 0.001:
@@ -104,6 +104,7 @@ def compare_metric(baseline_values, shaped_values):
     else:
         significance = "ns"
 
+    # the conventional thresholds for r: 0.1 small, 0.3 medium, 0.5 large
     if abs(effect_size) >= 0.5:
         effect_label = "Large"
     elif abs(effect_size) >= 0.3:
@@ -117,7 +118,7 @@ def compare_metric(baseline_values, shaped_values):
         "baseline_values": baseline_values,
         "shaped_values": shaped_values,
         "baseline_mean": round(baseline_mean, 4),
-        "baseline_std": round(np.std(baseline_values, ddof=1), 4),
+        "baseline_std": round(np.std(baseline_values, ddof=1), 4),      # ddof=1: sample standard deviation (divides by N - 1)
         "shaped_mean": round(shaped_mean, 4),
         "shaped_std": round(np.std(shaped_values, ddof=1), 4),
         "pct_improvement": round(pct_improvement, 2),

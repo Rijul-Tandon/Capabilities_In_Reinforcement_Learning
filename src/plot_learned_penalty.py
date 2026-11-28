@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 import matplotlib
-matplotlib.use("Agg")
+matplotlib.use("Agg")       # draw straight to files; no window is opened
 import matplotlib.patheffects as path_effects
 import matplotlib.pyplot as plt
 import numpy as np
@@ -55,9 +55,11 @@ def load_runs(results_dir, env_id, exp_name):
             continue
         with open(run_dir / "config.json", encoding="utf-8") as config_file:
             config = json.load(config_file)
+        # safety check: the folder name and the config must name the same experiment
         if config.get("exp_name") != exp_name:
             continue
-        seed = int(config.get("seed", len(runs) + 1))
+        seed = int(config.get("seed", len(runs) + 1))       # a config without a seed is numbered in reading order
+        # run folders are read in sorted order, so a later run of the same seed replaces the earlier one
         runs[seed] = {
             "run_dir": run_dir,
             "config": config,
@@ -81,17 +83,13 @@ def style_axes(ax, xlabel, ylabel, title):
 
 
 def plot_curve_over_seeds(ax, runs, log_name, column, bin_edges, colour, label):
-    """Draws one logged column against the training step: the mean over seeds with a min..max band.
-
-    log_name is "episodes" or "metrics".  Each seed's values are first resampled onto the common step bins.
-    Returns False if no seed has data for this column.
-    """
+    """Draws one logged column against the training step: the mean over seeds with a min..max band."""
     bin_centres = (bin_edges[:-1] + bin_edges[1:]) / 2
-    seed_curves = []
+    seed_curves = []        # one curve per seed, all on the same step bins so that they can be averaged
     for run in runs.values():
         # the logged (step, value) pairs, skipping blank or non-numeric entries
         steps, values = [], []
-        for row in run[log_name]:
+        for row in run[log_name]:       # log_name is "episodes" or "metrics"
             try:
                 step, value = float(row["global_step"]), float(row[column])
             except (KeyError, TypeError, ValueError):
@@ -119,8 +117,8 @@ def plot_curve_over_seeds(ax, runs, log_name, column, bin_edges, colour, label):
         seed_curves.append(curve)
 
     if not seed_curves:
-        return False
-    seed_curves = np.vstack(seed_curves)
+        return False        # no seed has data for this column, so nothing was drawn
+    seed_curves = np.vstack(seed_curves)        # (num_seeds, num_bins); NaN where a seed has no data
     ax.plot(bin_centres, np.nanmean(seed_curves, axis=0), color=colour, lw=1.8, label=f"{label} (n={len(seed_curves)})")
     if len(seed_curves) > 1:
         ax.fill_between(bin_centres, np.nanmin(seed_curves, axis=0), np.nanmax(seed_curves, axis=0), color=colour, alpha=0.15, lw=0)
@@ -137,7 +135,7 @@ def plot_training_curves(env_id, runs_by_agent, plots_dir, num_bins):
     if last_step == 0:
         print(f"[plot_learned_penalty] no episode or metric logs found for {env_id}")
         return
-    bin_edges = np.linspace(0, last_step + 1, num_bins + 1)
+    bin_edges = np.linspace(0, last_step + 1, num_bins + 1)     # + 1 so that the last logged step falls inside the last bin
 
     # What the head penalises: its score on stuck and on moving transitions
     learned_runs = runs_by_agent["ddqn_learned_penalty"]
@@ -175,25 +173,20 @@ def plot_training_curves(env_id, runs_by_agent, plots_dir, num_bins):
 
 @torch.no_grad()
 def transition_scores(head, from_states, to_states, valid):
-    """sigmoid(logit(s, s')) of one transition per cell: a (W, H) map with NaN where `valid` is False.
-
-    from_states, to_states: (W, H) arrays of state indices; valid: (W, H) boolean array.
-    """
+    """sigmoid(logit(s, s')) of one transition per cell: a (W, H) map with NaN where `valid` is False."""
+    # from_states, to_states: (W, H) arrays of state indices; valid: (W, H) boolean array
     scores = np.full(valid.shape, np.nan)
     if valid.any():
+        # boolean indexing flattens the valid cells to one batch; the scores are written back to the same cells
         logits = head.logits(torch.as_tensor(from_states[valid]), torch.as_tensor(to_states[valid]))
         scores[valid] = torch.sigmoid(logits).numpy()
     return scores
 
 
 def penalty_maps(head, space, walls):
-    """The score of each transition type from every cell, as (W, H) maps; NaN for walls and for moves into a wall.
-
-    Table with a direction:   {"stay": [...], "forward": [...], "turn": [...]}, one map per facing direction.
-    Position-only table:      {"stay": [map], "neighbour": [map], "neighbour_by_direction": [one map per direction]}.
-    """
+    """The score of each transition type from every cell, as (W, H) maps; NaN for walls and for moves into a wall."""
     width, height = space.width, space.height
-    free = ~walls
+    free = ~walls       # (W, H) boolean: cells the agent can stand on
     stay_maps, move_maps, turn_maps = [], [], []
     move_score_sum = np.zeros((width, height))      # over the four directions, for the position-only table
     num_possible_moves = np.zeros((width, height))
@@ -214,7 +207,7 @@ def penalty_maps(head, space, walls):
         stay_maps.append(transition_scores(head, states, states, free))
         move_scores = transition_scores(head, states, states_ahead, can_move)
         move_maps.append(move_scores)
-        move_score_sum += np.nan_to_num(move_scores)
+        move_score_sum += np.nan_to_num(move_scores)        # an impossible move (NaN) adds 0 to the sum
         num_possible_moves += can_move
 
         if space.with_direction:
@@ -229,13 +222,16 @@ def penalty_maps(head, space, walls):
             turn_scores[~free] = np.nan
             turn_maps.append(turn_scores / 2.0)
 
+    # Table with a direction: each transition type is a list of four maps, one per facing direction
     if space.with_direction:
         return {"stay": stay_maps, "forward": move_maps, "turn": turn_maps}
 
     # Position-only table: the state has no direction, so the four "stay" maps are identical, and "neighbour" is
     # the mean score of the moves to the free neighbouring cells.
+    # np.maximum(..., 1) only avoids a division by zero; those cells become NaN through np.where.
     neighbour_scores = np.where(num_possible_moves > 0, move_score_sum / np.maximum(num_possible_moves, 1), np.nan)
     neighbour_scores[~free] = np.nan
+    # "stay" and "neighbour" hold one map each; "neighbour_by_direction" keeps the four per-direction maps for the arrows
     return {"stay": [stay_maps[0]], "neighbour": [neighbour_scores], "neighbour_by_direction": move_maps}
 
 
@@ -250,7 +246,7 @@ def draw_layout(ax, walls, marks):
         ax.text(x + 0.33, y - 0.33, mark, color="white", fontsize=9, fontweight="bold", ha="center", va="center",
                 path_effects=[path_effects.withStroke(linewidth=2, foreground="black")])
     ax.set_xlim(-0.5, width - 0.5)
-    ax.set_ylim(height - 0.5, -0.5)
+    ax.set_ylim(height - 0.5, -0.5)         # reversed limits: y grows downwards, as in MiniGrid
     ax.set_aspect("equal")
     ax.set_xticks(np.arange(-0.5, width, 1), minor=True)
     ax.set_yticks(np.arange(-0.5, height, 1), minor=True)
@@ -365,6 +361,7 @@ def plot_penalty_tables(env_id, learned_runs, plots_dir):
             for column in range(num_columns):
                 ax = axes[row, column]
                 scores = maps[transition_type][column]
+                # the maps are indexed [x, y] but imshow expects [row = y, column = x], hence the transpose
                 image = ax.imshow(scores.T, origin="upper", cmap="Reds", vmin=0.0, vmax=1.0, aspect="equal")
                 for x in range(space.width):
                     for y in range(space.height):
@@ -377,6 +374,7 @@ def plot_penalty_tables(env_id, learned_runs, plots_dir):
                     panel_title += f"\nfacing {DIRECTION_NAMES[column]}"
                 ax.set_title(panel_title, fontsize=10, fontweight="bold", pad=6)
         fig.subplots_adjust(right=0.9, wspace=0.08, hspace=0.3)
+        # one colour bar for all panels, in its own narrow axes at the right edge: [left, bottom, width, height]
         colour_bar = fig.colorbar(image, cax=fig.add_axes([0.92, 0.2, 0.015, 0.6]))
         colour_bar.set_label(SCORE_LABEL, fontsize=9)
         fig.suptitle(f"{env_id} — learned penalty table, seed {seed}  ({subtitle})", fontsize=11, fontweight="bold", y=0.995)
@@ -403,6 +401,7 @@ def plot_penalty_tables(env_id, learned_runs, plots_dir):
         for bar_number, transition_type in enumerate(bar_types):
             # a seed trained with another --penalty-state simply lacks some bars
             heights = [mean_scores_by_seed[seed].get(transition_type, np.nan) for seed in seeds]
+            # the offset centres each seed's group of bars on its tick
             ax.bar(np.arange(len(seeds)) + (bar_number - (len(bar_types) - 1) / 2) * bar_width, heights,
                    width=bar_width, color=TRANSITION_COLOURS[transition_type], label=transition_type)
         ax.set_xticks(np.arange(len(seeds)))

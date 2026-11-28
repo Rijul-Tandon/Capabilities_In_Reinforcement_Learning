@@ -8,7 +8,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 import matplotlib
-matplotlib.use("Agg")
+matplotlib.use("Agg")       # draw straight to files; no window is opened
 import matplotlib.patches as mpatches
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
@@ -16,7 +16,7 @@ from matplotlib.path import Path as MplPath
 import numpy as np
 
 OUT_DIR = Path("plots/architecture")
-FRAME_PNG = OUT_DIR / "frame_rgb.png"
+FRAME_PNG = OUT_DIR / "frame_rgb.png"         # the game frame shown as the observation; must exist before the script runs
 CANVAS_WIDTH, CANVAS_HEIGHT = 176, 118        # layout units, y pointing up
 PIXELS_PER_UNIT = 8                           # draw.io pixels per layout unit
 FIG_WIDTH_IN = 7.4
@@ -41,10 +41,13 @@ SOFTMAX = [0.04, 0.10, 0.62, 0.07, 0.17]                                 # illus
 # ══════════════════════════════════════════════════════════════════════════════
 # scene primitives (shared by both renderers)
 # ══════════════════════════════════════════════════════════════════════════════
+# Every primitive below appends one dict to SCENE; both renderers then draw the same list.
+# All coordinates are in layout units with y pointing up; z is the drawing order (larger = on top).
 SCENE = []
 
 
 def rect(x, y, w, h, fill, stroke, lw=0.8, r=0.0, dashed=False, z=2):
+    # (x, y) is the bottom-left corner; r is the corner radius (0 = sharp corners)
     SCENE.append(dict(kind="rect", x=x, y=y, w=w, h=h, fill=fill, stroke=stroke, lw=lw, r=r, dashed=dashed, z=z))
 
 
@@ -72,6 +75,7 @@ def image(x, y, w, h):
 
 
 def cuboid(x, y, w, h, d, grid=5):
+    # a box drawn in perspective: front face w x h, depth d, with `grid` cells along each edge of the front face
     SCENE.append(dict(kind="cuboid", x=x, y=y, w=w, h=h, d=d, grid=grid, z=3))
 
 
@@ -82,6 +86,7 @@ def tag(x, y, n, r=1.25):
 
 
 def brace(x0, x1, y, d=1.5):
+    # a horizontal curly brace from x0 to x1 that opens upwards, with its tip d below y
     SCENE.append(dict(kind="brace", x0=x0, x1=x1, y=y, d=d, z=3))
 
 
@@ -89,6 +94,7 @@ def mini_grid(x, y, cell, colours, stroke="white"):
     """3 x 3 grid of coloured cells with bottom-left corner (x, y)."""
     for row in range(3):
         for column in range(3):
+            # (2 - row): row 0 is drawn at the top, although y points up
             rect(x + column * cell, y + (2 - row) * cell, cell, cell, colours[(row * 3 + column) % len(colours)], stroke, lw=0.35, z=3.6)
 
 
@@ -96,7 +102,8 @@ def mini_grid(x, y, cell, colours, stroke="white"):
 # the figure
 # ══════════════════════════════════════════════════════════════════════════════
 def build_scene():
-    rng = np.random.default_rng(7)
+    # Each text() call gives the label twice: first as a matplotlib string, then as HTML for draw.io.
+    rng = np.random.default_rng(7)      # fixed seed: the random colours of the prototype grids are the same on every run
 
     # ── half I: discretisation ────────────────────────────────────────────────
     rect(3, 64, 170, 52, P1_BG, P1_EDGE, lw=0.9, r=2.5, z=1)
@@ -122,11 +129,11 @@ def build_scene():
     text(46, 108.6, r"Codebook 1 (cell level):  $e_1\ldots e_K\in\mathbb{R}^{D}$",
          "Codebook 1 (cell level):  <i>e</i><sub>1</sub> … <i>e</i><sub>K</sub> ∈ ℝ<sup>D</sup>", size=5.8, va="top")
     col_w, gap, col_h, col_y = 1.6, 0.5, 6.3, 99.6
-    for i in range(6):
+    for i in range(6):                              # the first six code vectors, as columns
         rect(31 + i * (col_w + gap), col_y, col_w, col_h, VIOLET_FILL, VIOLET_LINE, lw=0.5, z=3.5)
-    for i in range(3):
+    for i in range(3):                              # the last three, right-aligned in the box
         rect(61 - (3 - i) * (col_w + gap) + gap, col_y, col_w, col_h, VIOLET_FILL, VIOLET_LINE, lw=0.5, z=3.5)
-    for dot in (-1, 0, 1):
+    for dot in (-1, 0, 1):                          # "..." between the two groups
         circle(49.3 + dot * 1.6, col_y + col_h / 2, 0.45, VIOLET_LINE, z=3.5)
     circle(45, 87, 1.5, ARROW, z=4)
     arrow(None, curve=((46, 98), (49.5, 94), (45.7, 88.6)))
@@ -196,6 +203,7 @@ def build_scene():
          "loop (clockwise):  <i>x</i><sub>t</sub> → <i>e</i><sub>t</sub> → ρ<sub>t</sub> → <i>r̃</i><sub>t</sub> → <i>a</i><sub>t</sub> → <i>x</i><sub>t+1</sub>",
          size=5.4, colour=INK_SOFT, ha="left", va="top")
 
+    # a rounded box with a main label and, when `sub` is given, a smaller second line under it
     def box(x, y, w, h, fill, edge, label, label_html, sub, sub_html):
         rect(x, y, w, h, fill, edge, lw=0.9, r=1.4, z=3)
         if sub:
@@ -223,9 +231,9 @@ def build_scene():
 
     # the MLP: one-hot event in, softmax over the N next events out; the action never enters the head
     rect(95, 18, 57, 41, "white", ORANGE_LINE, lw=0.9, r=1.6, z=2.2)
-    input_node_x = output_node_x = [112, 115.75, 119.5, 123.25, 130.75]
-    y_in, y_out, y_base = 50, 37, 27.5
-    active_input_x = 119.5
+    input_node_x = output_node_x = [112, 115.75, 119.5, 123.25, 130.75]     # the gap before the last node holds the "..."
+    y_in, y_out, y_base = 50, 37, 27.5      # heights of the input nodes, the output nodes and the base line of the softmax bars
+    active_input_x = 119.5                  # the input node of the current event e_t (drawn filled)
     for input_x in input_node_x:                                      # wires first (below the nodes)
         for output_x in output_node_x:
             is_active = input_x == active_input_x
@@ -243,7 +251,7 @@ def build_scene():
     text(132.6, y_in, r"$e_N$", "<i>e</i><sub>N</sub>", size=4.8, colour=INK_SOFT, ha="left")
     text(110.3, y_out, r"next event $e_{t+1}$", "next event <i>e</i><sub>t+1</sub>", size=4.8, colour=INK_SOFT, ha="right")
     line([(109.5, y_base), (133.5, y_base)], INK_MUTED, lw=0.5, z=3)
-    best = int(np.argmax(SOFTMAX))
+    best = int(np.argmax(SOFTMAX))          # the most likely next event: its bar is drawn in the dark colour
     for i, (output_x, probability) in enumerate(zip(output_node_x, SOFTMAX)):
         rect(output_x - 1.2, y_base, 2.4, 7.0 * probability, ORANGE_DARK if i == best else ORANGE_FILL, ORANGE_DARK, lw=0.5, z=3.4)
     text(121.5, 25.2, r"softmax:  $p(e_{t+1}\mid e_t)$ over the $N$ events;  the bar at the observed $e_{t+1}$ is the penalty",
@@ -286,14 +294,16 @@ def build_scene():
 # matplotlib renderer
 # ══════════════════════════════════════════════════════════════════════════════
 def mpl_render(frame):
+    # pdf.fonttype 42 embeds the fonts as TrueType, so the text of the PDF stays selectable and editable
     plt.rcParams.update({"font.family": "sans-serif", "font.sans-serif": ["Helvetica", "Arial", "DejaVu Sans"], "pdf.fonttype": 42,
                          "mathtext.fontset": "dejavusans"})
+    # one axes that fills the figure and uses the layout units directly as data coordinates
     fig, ax = plt.subplots(figsize=(FIG_WIDTH_IN, FIG_WIDTH_IN * CANVAS_HEIGHT / CANVAS_WIDTH))
     ax.set_xlim(0, CANVAS_WIDTH)
     ax.set_ylim(0, CANVAS_HEIGHT)
     ax.set_aspect("equal")
     ax.axis("off")
-    dash = (0, (3, 2))
+    dash = (0, (3, 2))      # matplotlib dash pattern: 3 points on, 2 points off
     for shape in sorted(SCENE, key=lambda shape: shape["z"]):     # draw from back to front
         kind = shape["kind"]
         if kind == "rect":
@@ -315,6 +325,7 @@ def mpl_render(frame):
                 path = MplPath([start, control, end], [MplPath.MOVETO, MplPath.CURVE3, MplPath.CURVE3])
                 ax.add_patch(mpatches.FancyArrowPatch(path=path, arrowstyle="-|>", mutation_scale=7, fc=shape["stroke"], **style))
             else:
+                # a polyline: plain lines for all segments but the last, which is drawn as the arrow
                 pts = shape["pts"]
                 for segment_start, segment_end in zip(pts[:-2], pts[1:-1]):
                     ax.add_line(Line2D([segment_start[0], segment_end[0]], [segment_start[1], segment_end[1]], solid_capstyle="round", **style))
@@ -327,6 +338,7 @@ def mpl_render(frame):
             ax.add_patch(mpatches.Rectangle((shape["x"], shape["y"]), shape["w"], shape["h"], fc="none", ec=INK_SOFT, lw=0.6, zorder=shape["z"] + 0.1))
         elif kind == "cuboid":
             x, y, w, h, depth, grid_lines = shape["x"], shape["y"], shape["w"], shape["h"], shape["d"], shape["grid"]
+            # top face, right face, then the front face with its grid; the depth runs `depth` to the right and 0.8 * depth up
             ax.add_patch(mpatches.Polygon([(x, y + h), (x + depth, y + h + depth * 0.8), (x + w + depth, y + h + depth * 0.8), (x + w, y + h)], closed=True,
                                           fc=GREEN_FILL, ec=GREEN_LINE, lw=0.6, zorder=shape["z"]))
             ax.add_patch(mpatches.Polygon([(x + w, y), (x + w + depth, y + depth * 0.8), (x + w + depth, y + h + depth * 0.8), (x + w, y + h)], closed=True,
@@ -339,11 +351,12 @@ def mpl_render(frame):
         elif kind == "brace":
             x_left, x_right, y, depth = shape["x0"], shape["x1"], shape["y"], shape["d"]
             x_middle = (x_left + x_right) / 2
+            # the brace as one path: a rounded corner at each end, straight lines between, and a tip in the middle
             verts = [(x_left, y + depth), (x_left, y), (x_left + depth, y), (x_middle - depth, y), (x_middle, y), (x_middle, y - depth), (x_middle, y), (x_middle + depth, y), (x_right - depth, y), (x_right, y), (x_right, y + depth)]
             codes = [MplPath.MOVETO, MplPath.CURVE3, MplPath.CURVE3, MplPath.LINETO, MplPath.CURVE3, MplPath.CURVE3,
                      MplPath.CURVE3, MplPath.CURVE3, MplPath.LINETO, MplPath.CURVE3, MplPath.CURVE3]
             ax.add_patch(mpatches.PathPatch(MplPath(verts, codes), fc="none", ec=ARROW, lw=0.8, zorder=shape["z"]))
-    fig.subplots_adjust(0, 0, 1, 1)
+    fig.subplots_adjust(0, 0, 1, 1)         # no margins around the axes
     for ext in ("png", "pdf"):
         save_with_retry(fig, OUT_DIR / f"architecture.{ext}", dpi=300)
     plt.close(fig)
@@ -378,12 +391,14 @@ def to_pixel_box(x, y, w, h):
 
 
 def drawio_vertex(cell_id, value, style, x, y, w, h):
+    # one draw.io shape as XML; the label sits inside an XML attribute, so double quotes are escaped as well (chr(34) is ")
     return (f'<mxCell id="{cell_id}" value="{escape(value, {chr(34): "&quot;"})}" style="{style}" vertex="1" parent="1">'
             f'<mxGeometry x="{x}" y="{y}" width="{w}" height="{h}" as="geometry"/></mxCell>')
 
 
 def drawio_edge(cell_id, value, style, a, b, points=None):
-    inner = f'<mxPoint x="{a[0]}" y="{a[1]}" as="sourcePoint"/><mxPoint x="{b[0]}" y="{b[1]}" as="targetPoint"/>'
+    # one draw.io line or arrow from a to b as XML; `points` are the bends (or the Bezier control point) in between
+    inner =f'<mxPoint x="{a[0]}" y="{a[1]}" as="sourcePoint"/><mxPoint x="{b[0]}" y="{b[1]}" as="targetPoint"/>'
     if points:
         inner += '<Array as="points">' + "".join(f'<mxPoint x="{x}" y="{y}"/>' for x, y in points) + "</Array>"
     return (f'<mxCell id="{cell_id}" value="{escape(value, {chr(34): "&quot;"})}" style="{style}" edge="1" parent="1">'
@@ -399,6 +414,7 @@ def drawio_render():
         if kind == "rect":
             style = (f"rounded={1 if shape['r'] else 0};whiteSpace=wrap;html=1;fillColor={shape['fill']};strokeColor={shape['stroke']};"
                      f"strokeWidth={max(0.5, shape['lw'])};{'dashed=1;' if shape['dashed'] else ''}")
+            # draw.io gives the corner radius as a percentage of the shorter side (at most 50)
             if shape["r"]:
                 style += f"arcSize={min(50, round(100 * shape['r'] / max(1e-6, min(shape['w'], shape['h']))))};"
             cells.append(drawio_vertex(cell_id, "", style, *to_pixel_box(shape["x"], shape["y"], shape["w"], shape["h"])))
@@ -418,10 +434,13 @@ def drawio_render():
                 pts = [to_pixels(*point) for point in shape["pts"]]
                 cells.append(drawio_edge(cell_id, "", base + ("edgeStyle=orthogonalEdgeStyle;rounded=1;" if len(pts) > 2 else "edgeStyle=none;"), pts[0], pts[-1], pts[1:-1]))
         elif kind == "text":
+            # draw.io needs a box for every label.  Its size is estimated from the text: about 0.62 units per
+            # character and 2.6 units per line at font size 6.5, scaled with the font size.
             plain = shape["mpl"].replace("$", "").replace("\\", "")
             lines = plain.split("\n")
             w = shape["w"] or (max(len(s) for s in lines) * 0.62 * shape["size"] / 6.5 + 1.5)
             h = len(lines) * 2.6 * shape["size"] / 6.5 + 0.4
+            # bottom-left corner of the box, so that the anchor point (x, y) keeps its alignment
             x = {"left": shape["x"], "center": shape["x"] - w / 2, "right": shape["x"] - w}[shape["ha"]]
             y = {"bottom": shape["y"], "center": shape["y"] - h / 2, "top": shape["y"] - h}[shape["va"]]
             # no whiteSpace=wrap: labels stay on one line (explicit <br> still breaks) and may overflow their cell
@@ -429,6 +448,7 @@ def drawio_render():
                      f"fontSize={round(shape['size'] * 2.7)};fontColor={shape['colour']};{font}{'fontStyle=1;' if shape['bold'] else ''}spacing=0;")
             cells.append(drawio_vertex(cell_id, shape["html"], style, *to_pixel_box(x, y, w, h)))
         elif kind == "image":
+            # the frame is embedded in the file, so the .drawio needs no external image
             b64 = base64.b64encode(FRAME_PNG.read_bytes()).decode()
             cells.append(drawio_vertex(cell_id, "", f"shape=image;imageAspect=0;strokeColor={INK_SOFT};imageBorder={INK_SOFT};image=data:image/png,{b64};",
                              *to_pixel_box(shape["x"], shape["y"], shape["w"], shape["h"])))
@@ -438,6 +458,7 @@ def drawio_render():
                              *to_pixel_box(shape["x"], shape["y"], shape["w"] + shape["d"], shape["h"] + shape["d"] * 0.8)))
         elif kind == "brace":
             x_left, x_right, y = shape["x0"], shape["x1"], shape["y"]
+            # draw.io's curly bracket is vertical: it is given the box of a vertical bracket and rotated by 90 degrees
             span = x_right - x_left
             thick = 3.5
             cells.append(drawio_vertex(cell_id, "", f"shape=curlyBracket;rounded=1;rotation=90;html=1;strokeColor={ARROW};size=0.5;",

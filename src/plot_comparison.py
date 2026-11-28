@@ -38,11 +38,7 @@ METRICS = {
 
 
 def load_runs(results_dir, env_id, exp_name_contains):
-    """{experiment name: [run, ...]} for one environment, with the latest run of every (experiment, seed).
-
-    A run is a dict of the run's seed and total_timesteps and the logged columns as lists:
-    episode_steps, episodic_return, goal_reached (episodes.csv) and metric_steps, td_loss (metrics.csv).
-    """
+    """{experiment name: [run, ...]} for one environment, with the latest run of every (experiment, seed)."""
     runs_by_exp_and_seed = {}
     # An Atari id such as ALE/DemonAttack-v5 is stored with "_" in place of "/" in the run-folder name.
     for run_dir in sorted(Path(results_dir).glob(f"{env_id.replace('/', '_')}__*")):
@@ -65,6 +61,8 @@ def load_runs(results_dir, env_id, exp_name_contains):
         except (ValueError, TypeError):
             seed = 1
 
+        # A run: its seed and total_timesteps, and the logged columns as lists.
+        # episode_steps, episodic_return, goal_reached come from episodes.csv; metric_steps, td_loss from metrics.csv.
         run = {"seed": seed, "total_timesteps": config.get("total_timesteps", 200000),
                "episode_steps": [], "episodic_return": [], "goal_reached": [], "metric_steps": [], "td_loss": []}
 
@@ -120,20 +118,19 @@ def select_seed(runs_by_exp, seed):
 
 
 def legend_label(exp_name):
-    """Readable legend label of an experiment name, e.g.
-        ddqn_baseline_decay_linear                  -> Baseline DDQN (linear)
-        ddqn_reward_shaping                         -> RS-DDQN
-        ddqn_baseline_transfer_doorkey_to_empty     -> Baseline DDQN | Transfer Doorkey → Empty
-    """
+    """Readable legend label of an experiment name, e.g. ddqn_reward_shaping -> RS-DDQN."""
+    # ddqn_baseline_transfer_doorkey_to_empty -> Baseline DDQN | Transfer Doorkey → Empty
     if "_transfer_" in exp_name:
         agent = "RS-DDQN" if "reward_shaping" in exp_name else "Baseline DDQN"
         direction = exp_name.split("_transfer_", 1)[1].replace("_to_", " → ")
         return f"{agent} | Transfer {direction.title()}"
+    # <agent>_scratch_<task> -> <Agent> | Fresh <Task>; a task written "a_for_b_transfer" is shown as "A (For B)"
     if "_scratch_" in exp_name:
         agent = "RS-DDQN" if "reward_shaping" in exp_name else "Baseline DDQN"
         context = exp_name.split("_scratch_", 1)[1].replace("_for_", " (for ").replace("_transfer", ")")
         return f"{agent} | Fresh {context.replace('_', ' ').title()}"
 
+    # otherwise the agent part of the name is replaced by its display name; the rest of the name is kept
     label = exp_name
     if "ddqn_vqvae_masked" in label:
         label = label.replace("ddqn_vqvae_masked", "RS-DDQN (VQ-VAE Masked)")
@@ -146,6 +143,7 @@ def legend_label(exp_name):
     elif "baseline" in label:
         label = label.replace("ddqn_baseline", "Baseline DDQN").replace("dqn_baseline", "Baseline DQN")
 
+    # ddqn_baseline_decay_linear -> Baseline DDQN (linear)
     if "_decay_" in exp_name:
         name_before_decay, decay_schedule = exp_name.split("_decay_")[:2]
         if "RS-DDQN" in label:
@@ -162,16 +160,12 @@ def legend_label(exp_name):
 
 def rolling(values, window, statistic):
     """`statistic` (np.mean or np.std) of the last `window` values at every position; fewer values at the start."""
+    # values[max(0, end - window):end] is the window that ends at position end - 1
     return np.array([float(statistic(values[max(0, end - window):end])) for end in range(1, len(values) + 1)])
 
 
 def plot_metric(runs_by_exp, env_id, output_path, rolling_window, metric, title_suffix, mean_over_seeds):
-    """One PNG with the curves of one metric over the training steps.
-
-    mean_over_seeds = False:  one curve per run, the rolling mean, with a band of +- half the rolling standard deviation
-    mean_over_seeds = True:   one curve per experiment, the mean of its runs' rolling means, with a band of +- 1
-                              standard deviation across the runs
-    """
+    """One PNG with the curves of one metric over the training steps."""
     title, y_label, y_limits, _ = METRICS[metric]
     if mean_over_seeds:
         title = f"Mean {title}"
@@ -182,11 +176,13 @@ def plot_metric(runs_by_exp, env_id, output_path, rolling_window, metric, title_
         if exp_name in AGENT_COLORS and len(runs_by_exp) <= 3:
             color = AGENT_COLORS[exp_name]
         else:
+            # the experiment's rank in alphabetical order picks its colour; the palette repeats after 10 experiments
             color = DISTINCT_COLORS[sorted(runs_by_exp).index(exp_name) % len(DISTINCT_COLORS)]
         label = legend_label(exp_name)
         num_runs = len(runs)
 
         if not mean_over_seeds:
+            # One curve per run: the rolling mean, with a band of +- half the rolling standard deviation
             for run_number, run in enumerate(runs):
                 if metric == "td_loss":
                     steps, values = run["metric_steps"], run["td_loss"]
@@ -202,6 +198,7 @@ def plot_metric(runs_by_exp, env_id, output_path, rolling_window, metric, title_
                 total_timesteps = run["total_timesteps"]
 
         else:
+            # One curve per experiment: the mean of its runs' rolling means, with a band of +- 1 standard deviation across the runs
             run_curves = []         # (steps, rolling mean) of every run that has data
             last_step = 0
             for run in runs:
@@ -259,17 +256,16 @@ def plot_all_metrics(runs_by_exp, env_id, output_prefix, rolling_window, title_s
 
 
 def best_experiment(runs_by_exp):
-    """The experiment with the best early performance: goal rate + 0.1 * episodic return over the first 40% of the
-    episodes of each run, averaged over its runs."""
+    """The name of the experiment with the best early performance, averaged over its runs."""
     best_name = None
     best_score = -float("inf")
     for exp_name, runs in runs_by_exp.items():
         run_scores = []
         for run in runs:
-            num_early_episodes = max(1, int(len(run["goal_reached"]) * 0.4))
+            num_early_episodes = max(1, int(len(run["goal_reached"]) * 0.4))        # "early" = the first 40% of the episodes
             mean_goal = np.mean(run["goal_reached"][:num_early_episodes])
             mean_return = np.mean(run["episodic_return"][:num_early_episodes])
-            run_scores.append(mean_goal + 0.1 * mean_return)
+            run_scores.append(mean_goal + 0.1 * mean_return)        # the goal rate decides; the return, weighted 0.1, mainly breaks ties
         score = float(np.mean(run_scores))
         if score > best_score:
             best_name, best_score = exp_name, score

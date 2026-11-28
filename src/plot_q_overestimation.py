@@ -27,7 +27,7 @@ WALL_COLOR = "#f0f0f0"
 GRID_COLOR = "#b0b0b0"
 BLUE, ORANGE = "#1f77b4", "#ff7f0e"         # the agent colours of plot_comparison.py
 HEATMAP_CMAP = plt.get_cmap("Blues").copy()
-HEATMAP_CMAP.set_bad(color="white")
+HEATMAP_CMAP.set_bad(color="white")         # NaN cells (walls) are drawn white
 
 plt.rcParams["font.family"] = "sans-serif"
 plt.rcParams["font.sans-serif"] = ["DejaVu Sans", "Arial", "Helvetica"]
@@ -37,16 +37,17 @@ plt.rcParams["ytick.major.width"] = 0.6
 
 
 def find_models_by_seed(results_dir, env_id, exp_name):
-    """{seed: path of q_net.pt} of one experiment; the seed is read from the run-folder name
-    <env_id>__<exp_name>__<seed>__<timestamp>.  When a seed was run more than once, the newest run is used."""
+    """{seed: path of q_net.pt} of one experiment."""
     models = {}
     for run_dir in sorted(Path(results_dir).glob(f"{env_id}__{exp_name}__*")):
         if not (run_dir / "q_net.pt").exists():
             continue
+        # run folders are named <env_id>__<exp_name>__<seed>__<timestamp>, so the seed is the third part
         try:
             seed = int(run_dir.name.split("__")[2])
         except (IndexError, ValueError):
             continue
+        # the folders are read in sorted (= time) order, so the newest run of a seed replaces the older ones
         models[seed] = run_dir / "q_net.pt"
     return models
 
@@ -62,39 +63,30 @@ def epsilon_schedule_suffix(model_path):
 
 
 def wrapped_observation(env):
-    """The observation of the environment's CURRENT state, passed through the observation wrappers.
-
-    Only genuine ObservationWrapper instances are applied.  Gymnasium <= 0.29 forwards unknown attribute lookups
-    from every wrapper to the wrapped env, so `hasattr(wrapper, 'observation')` is True for RecordEpisodeStatistics,
-    TimeLimit, etc. as well, and the flattening wrapper would run more than once.
-    """
+    """The observation of the environment's CURRENT state, passed through the observation wrappers."""
     observation_wrappers = []       # outermost first
     wrapper = env
     while isinstance(wrapper, gym.Wrapper):
+        # Only genuine ObservationWrapper instances are collected.  Gymnasium <= 0.29 forwards unknown attribute
+        # lookups from every wrapper to the wrapped env, so `hasattr(wrapper, 'observation')` is True for
+        # RecordEpisodeStatistics, TimeLimit, etc. as well, and the flattening wrapper would run more than once.
         if isinstance(wrapper, gym.ObservationWrapper):
             observation_wrappers.append(wrapper)
         wrapper = wrapper.env
-    observation = env.unwrapped.gen_obs()
-    for observation_wrapper in reversed(observation_wrappers):
+    observation = env.unwrapped.gen_obs()       # MiniGrid's raw observation, without env.step() or env.reset()
+    for observation_wrapper in reversed(observation_wrappers):      # innermost wrapper first, as in a normal step
         observation = observation_wrapper.observation(observation)
     return observation
 
 
 def compute_q_values(env, q_net, seed, device, stage):
-    """Q(s, a) for every free cell and facing direction, in one task stage of the layout of this seed.
-
-    stage 1: initial (key on the ground, door closed);  2: the agent carries the key;  3: the door is open.
-
-    Returns
-      q_values       (width, height, 4 directions, num_actions), NaN on wall cells
-      wall_mask      (width, height), True on wall cells
-      annotations    {(x, y): "S" | "G" | "K" | "D"} for start, goal, key and door
-    """
+    """Q(s, a) for every free cell and facing direction, in one task stage of the layout of this seed."""
     env.reset(seed=seed)
     grid = env.unwrapped.grid
     width, height = env.unwrapped.width, env.unwrapped.height
 
     # ---- put the map into the requested stage ----
+    # stage 1: initial (key on the ground, door closed);  2: the agent carries the key;  3: the door is open
     key_position, key, door = None, None, None
     for x in range(width):
         for y in range(height):
@@ -111,9 +103,10 @@ def compute_q_values(env, q_net, seed, device, stage):
         door.is_locked = False
 
     # ---- place the agent on every free cell, facing every direction ----
+    # (width, height, 4 directions, num_actions); stays NaN on wall cells
     q_values = np.full((width, height, 4, env.action_space.n), np.nan, dtype=np.float32)
-    wall_mask = np.zeros((width, height), dtype=bool)
-    annotations = {tuple(env.unwrapped.agent_pos): "S"}
+    wall_mask = np.zeros((width, height), dtype=bool)           # True on wall cells
+    annotations = {tuple(env.unwrapped.agent_pos): "S"}         # {(x, y): "S" | "G" | "K" | "D"} for start, goal, key, door
     with torch.no_grad():
         for x in range(width):
             for y in range(height):
@@ -129,6 +122,7 @@ def compute_q_values(env, q_net, seed, device, stage):
                     annotations[(x, y)] = "D"
 
                 for direction in range(4):
+                    # the agent is moved by hand, without env.step(), so the map stays in the requested stage
                     env.unwrapped.agent_pos = np.array([x, y])
                     env.unwrapped.agent_dir = direction
                     observation = torch.tensor(wrapped_observation(env), dtype=torch.float32, device=device).unsqueeze(0)
@@ -137,44 +131,44 @@ def compute_q_values(env, q_net, seed, device, stage):
 
 
 def action_symbol(action_name, facing_direction):
-    """Text drawn for an action: its abbreviation, preceded for forward / left / right by an arrow that points
-    where the agent moves or faces afterwards."""
+    """Text drawn for an action: its abbreviation, preceded for forward / left / right by an arrow."""
     abbreviation = ACTION_ABBREVIATIONS[action_name]
     if action_name == "forward":
-        return f"{DIRECTION_ARROWS[facing_direction]} {abbreviation}"
+        return f"{DIRECTION_ARROWS[facing_direction]} {abbreviation}"                  # the arrow points where the agent moves
+    # a turn changes the direction by one step: MiniGrid counts 0 east, 1 south, 2 west, 3 north, so left is -1
     if action_name == "left":
-        return f"{DIRECTION_ARROWS[(facing_direction - 1) % 4]} {abbreviation}"
+        return f"{DIRECTION_ARROWS[(facing_direction - 1) % 4]} {abbreviation}"        # the arrow points where the agent faces afterwards
     if action_name == "right":
         return f"{DIRECTION_ARROWS[(facing_direction + 1) % 4]} {abbreviation}"
     return abbreviation
 
 
 def draw_max_q_panel(axis, q_values, wall_mask, annotations, facing_direction, action_labels, vmin_q, vmax_q, cell_font_size):
-    """One heatmap of max_a Q(s, a) for one agent and one facing direction.  Returns the image, for the colour bar.
-
-    q_values: (width, height, num_actions) for this facing direction.  Every free cell shows the action(s) with
-    the highest Q-value and that value; walls are grey; S / G / K / D mark start, goal, key and door.
-    """
+    """One heatmap of max_a Q(s, a) for one agent and one facing direction.  Returns the image, for the colour bar."""
+    # q_values: (width, height, num_actions) for this facing direction
     width, height = wall_mask.shape
+    # smaller S / G / K / D letters on larger grids
     if width >= 10:
         annotation_font_size = 6
     elif width >= 8:
         annotation_font_size = 7
     else:
         annotation_font_size = 9
-    q_range = (vmax_q - vmin_q) if (vmax_q - vmin_q) != 0 else 1.0
+    q_range = (vmax_q - vmin_q) if (vmax_q - vmin_q) != 0 else 1.0     # 1.0 avoids a division by zero when all values are equal
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", category=RuntimeWarning)        # wall cells are all-NaN
         max_q_values = np.nanmax(q_values, axis=2)                      # (width, height)
     axis.set_facecolor("white")
+    # the array is indexed [x, y] but imshow expects [row = y, column = x], hence the transpose
     image = axis.imshow(max_q_values.T, origin="upper", cmap=HEATMAP_CMAP, vmin=vmin_q, vmax=vmax_q)
 
     for x in range(width):
         for y in range(height):
             if wall_mask[x, y]:
-                axis.add_patch(plt.Rectangle((x - 0.5, y - 0.5), 1, 1, facecolor=WALL_COLOR, edgecolor="none"))
+                axis.add_patch(plt.Rectangle((x - 0.5, y - 0.5), 1, 1, facecolor=WALL_COLOR, edgecolor="none"))     # walls are grey
                 continue
+            # S / G / K / D in the top-right corner of the cell, so the centre stays free for the action and value
             if (x, y) in annotations:
                 axis.text(x + 0.32, y - 0.32, annotations[(x, y)], ha="center", va="center", color="white",
                           fontsize=annotation_font_size, fontweight="bold",
@@ -203,11 +197,10 @@ def draw_max_q_panel(axis, q_values, wall_mask, annotations, facing_direction, a
 
 
 def plot_stage_heatmaps(env_id, seed, stage_name, agents, wall_mask, annotations, action_labels, plots_dir):
-    """Writes the combined 4 x 2 figure and the four per-direction figures of one seed and task stage.
-
-    agents: [(label, q_values), (label, q_values)], q_values of shape (width, height, 4 directions, num_actions).
-    """
+    """Writes the combined 4 x 2 figure and the four per-direction figures of one seed and task stage."""
+    # agents: [(label, q_values), (label, q_values)], q_values of shape (width, height, 4 directions, num_actions)
     width, height = wall_mask.shape
+    # font sizes of the text inside the cells: smaller on larger grids
     if width >= 10:
         combined_font_size, direction_font_size = 2.4 * 1.3, 2.6 * 1.3
     elif width >= 8:
@@ -280,8 +273,8 @@ def plot_stage_heatmaps(env_id, seed, stage_name, agents, wall_mask, annotations
 
 
 def plot_bar_chart(summary, label_a, label_b, plots_dir):
-    """Mean max-Q of both agents for every environment.  summary: one dict per environment with env_id and the
-    mean / standard deviation (over seeds and stages) of each agent."""
+    """Bar chart of the mean max-Q of both agents for every environment."""
+    # summary: one dict per environment with env_id and the mean / standard deviation (over seeds and stages) of each agent
     if not summary:
         print("No data for summary bar chart — skipping.")
         return
@@ -365,6 +358,7 @@ def main():
         models_b = find_models_by_seed(args.results_dir, env_id, exp_b)
         common_seeds = sorted(set(models_a) & set(models_b))
         heatmap_label_a, heatmap_label_b = label_a, label_b
+        # the requested pair has no common seed: use the first fallback pair that has one, with labels made from its names
         if not common_seeds:
             for fallback_a, fallback_b in FALLBACK_PAIRS:
                 fallback_models_a = find_models_by_seed(args.results_dir, env_id, fallback_a)

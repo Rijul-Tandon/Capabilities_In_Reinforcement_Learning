@@ -71,7 +71,8 @@ class VectorQuantizer(nn.Module):
 
     def __init__(self, num_embeddings, embedding_dim):
         super().__init__()
-        self.embedding = nn.Embedding(num_embeddings, embedding_dim)
+        self.embedding = nn.Embedding(num_embeddings, embedding_dim)        # the codebook: one row per code
+        # small uniform start in [-1/K, 1/K], the initialisation of the original VQ-VAE
         self.embedding.weight.data.uniform_(-1 / num_embeddings, 1 / num_embeddings)
 
     def forward(self, encoder_outputs):
@@ -79,9 +80,10 @@ class VectorQuantizer(nn.Module):
         codebook = self.embedding.weight                                    # (num_embeddings, embedding_dim)
         # ||z_e - e_k||^2 = ||z_e||^2 + ||e_k||^2 - 2 z_e . e_k for every code k: (batch, num_embeddings)
         distances = encoder_outputs.square().sum(1, keepdim=True) + codebook.square().sum(1) - 2 * encoder_outputs @ codebook.T
-        code_indices = distances.argmin(1)
-        quantized = self.embedding(code_indices)
+        code_indices = distances.argmin(1)                                  # (batch,): the nearest code of each row
+        quantized = self.embedding(code_indices)                            # z_q: (batch, embedding_dim)
 
+        # The two terms have the same value but move different weights: detach() blocks the gradient on one side.
         codebook_loss = F.mse_loss(quantized, encoder_outputs.detach())        # pulls the chosen codes towards z_e
         commitment_loss = F.mse_loss(quantized.detach(), encoder_outputs)      # keeps z_e close to its code
         vq_loss = codebook_loss + COMMITMENT_COST * commitment_loss
@@ -104,11 +106,12 @@ class AtariVQVAE(nn.Module):
             nn.Linear(64, embedding_dim),
         )
         self.vq = VectorQuantizer(num_embeddings, embedding_dim)
+        # the encoder in reverse; the final sigmoid keeps the reconstruction in [0, 1] like the input
         self.decoder = nn.Sequential(
-            nn.Linear(embedding_dim, 64 * 7 * 7), nn.ReLU(), nn.Unflatten(1, (64, 7, 7)),
-            nn.ConvTranspose2d(64, 64, 3, 1), nn.ReLU(),
-            nn.ConvTranspose2d(64, 32, 4, 2), nn.ReLU(),
-            nn.ConvTranspose2d(32, 4, 8, 4), nn.Sigmoid(),
+            nn.Linear(embedding_dim, 64 * 7 * 7), nn.ReLU(), nn.Unflatten(1, (64, 7, 7)),    # (embedding_dim,) -> (64, 7, 7)
+            nn.ConvTranspose2d(64, 64, 3, 1), nn.ReLU(),                                     # (64, 7, 7)   -> (64, 9, 9)
+            nn.ConvTranspose2d(64, 32, 4, 2), nn.ReLU(),                                     # (64, 9, 9)   -> (32, 20, 20)
+            nn.ConvTranspose2d(32, 4, 8, 4), nn.Sigmoid(),                                   # (32, 20, 20) -> (4, 84, 84)
         )
 
     def forward(self, states):
@@ -132,14 +135,14 @@ class QNetwork(nn.Module):
     def __init__(self, num_actions):
         super().__init__()
         self.features = nn.Sequential(
-            nn.Conv2d(4, 32, 8, 4), nn.ReLU(),
-            nn.Conv2d(32, 64, 4, 2), nn.ReLU(),
-            nn.Conv2d(64, 64, 3, 1), nn.ReLU(), nn.Flatten(),
+            nn.Conv2d(4, 32, 8, 4), nn.ReLU(),                # (4, 84, 84)  -> (32, 20, 20)
+            nn.Conv2d(32, 64, 4, 2), nn.ReLU(),               # (32, 20, 20) -> (64, 9, 9)
+            nn.Conv2d(64, 64, 3, 1), nn.ReLU(), nn.Flatten(),  # (64, 9, 9)  -> (64, 7, 7) -> (3136,)
         )
         self.head = nn.Sequential(nn.Linear(64 * 7 * 7, 512), nn.ReLU(), nn.Linear(512, num_actions))
 
     def forward(self, observations):
-        return self.head(self.features(observations.float() / 255.0))
+        return self.head(self.features(observations.float() / 255.0))      # uint8 pixels 0..255 -> [0, 1]
 
 
 class ReplayBuffer:
@@ -150,7 +153,7 @@ class ReplayBuffer:
         self.device = device
         self.position = 0       # where the next transition is written
         self.size = 0           # number of transitions stored so far (at most capacity)
-        self.observations = np.zeros((capacity, *observation_shape), dtype=np.uint8)
+        self.observations = np.zeros((capacity, *observation_shape), dtype=np.uint8)       # frames stay uint8: 4x less memory than float32
         self.actions = np.zeros(capacity, dtype=np.int64)
         self.rewards = np.zeros(capacity, dtype=np.float32)
         self.next_observations = np.zeros((capacity, *observation_shape), dtype=np.uint8)
@@ -162,11 +165,11 @@ class ReplayBuffer:
         self.rewards[self.position] = reward
         self.next_observations[self.position] = np.asarray(next_observation)
         self.terminated[self.position] = terminated
-        self.position = (self.position + 1) % self.capacity
+        self.position = (self.position + 1) % self.capacity      # wrap around: the oldest transition is overwritten
         self.size = min(self.size + 1, self.capacity)
 
     def sample(self, batch_size):
-        buffer_indices = np.random.randint(self.size, size=batch_size)
+        buffer_indices = np.random.randint(self.size, size=batch_size)      # uniform in 0 .. size - 1, with replacement
         return (
             torch.as_tensor(self.observations[buffer_indices], device=self.device),
             torch.as_tensor(self.actions[buffer_indices], device=self.device),
@@ -178,7 +181,9 @@ class ReplayBuffer:
 
 def make_env(env_id, seed, full_action_space=True):
     """Standard Atari preprocessing: frame skip 4, grayscale 84x84, 4 stacked frames; all 18 actions by default."""
+    # frameskip=1 in the game itself, because AtariPreprocessing does the frame skipping itself
     env = gym.make(env_id, frameskip=1, full_action_space=full_action_space)
+    # scale_obs=False keeps uint8 pixels; the networks divide by 255 themselves
     env = gym.wrappers.AtariPreprocessing(env, frame_skip=4, screen_size=84, grayscale_obs=True, scale_obs=False)
     env = gym.wrappers.FrameStackObservation(env, 4)
     env.action_space.seed(seed)     # makes the random actions repeatable for a given seed
@@ -222,6 +227,7 @@ def train(args):
             observation, _, terminated, truncated, _ = env.step(env.action_space.sample())
             if terminated or truncated:
                 observation, _ = env.reset()
+        # (dataset_size, 4, 84, 84) uint8; scaled to [0, 1] batch by batch below
         data_loader = torch.utils.data.DataLoader(torch.as_tensor(np.asarray(dataset_observations)),
                                                   batch_size=VQVAE_BATCH_SIZE, shuffle=True)
 
@@ -231,7 +237,7 @@ def train(args):
             for batch_states in data_loader:
                 batch_states = batch_states.to(device).float() / 255.0      # (batch, 4, 84, 84) in [0, 1]
                 reconstruction, vq_loss, _ = vqvae(batch_states)
-                vqvae_loss = F.mse_loss(reconstruction, batch_states) + vq_loss
+                vqvae_loss = F.mse_loss(reconstruction, batch_states) + vq_loss      # reconstruction error + codebook and commitment terms
                 vqvae_optimizer.zero_grad()
                 vqvae_loss.backward()
                 vqvae_optimizer.step()
@@ -285,7 +291,8 @@ def train(args):
                 code = vqvae.codes(torch.as_tensor(np.asarray(observation), device=device).unsqueeze(0).float() / 255.0).item()
                 next_code = vqvae.codes(torch.as_tensor(np.asarray(next_observation), device=device).unsqueeze(0).float() / 255.0).item()
             previous_actions = actions_that_produced[(code, next_code)]
-            is_self_loop = code == next_code
+            is_self_loop = code == next_code        # the action did not change the discrete state
+            # a different action has already produced this same code transition, so this action adds nothing new
             is_action_alias = any(previous_action != action for previous_action in previous_actions)
             if is_self_loop or is_action_alias:
                 shaped_reward -= args.mask_penalty

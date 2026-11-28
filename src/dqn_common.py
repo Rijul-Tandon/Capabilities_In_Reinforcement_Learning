@@ -99,13 +99,11 @@ if "MiniGrid-DoorKey-10x10-v0" not in gym.envs.registry.keys():
 
 
 def minigrid_action_map(env_id, action_set):
-    """MiniGrid action indices the agent may use, or None for all 7.
-
-    action_set "task" keeps only the actions the environment needs, so the agent does not spend exploration on
-    useless ones (e.g. "drop" when there is nothing to drop); "full" keeps all 7.
-    """
+    """MiniGrid action indices the agent may use, or None for all 7."""
     if action_set == "full":
         return None
+    # "task": only the actions the environment needs, so the agent does not spend exploration on useless ones
+    # (e.g. "drop" when there is nothing to drop).  The numbers are positions in MINIGRID_ACTION_NAMES.
     if "Empty" in env_id or "FourRooms" in env_id:
         return [0, 1, 2]                # left, right, forward
     if "MultiRoom" in env_id:
@@ -138,35 +136,32 @@ class MiniGridActionSubsetWrapper(gym.ActionWrapper):
 
 
 class MarkovianStepPenaltyWrapper(gym.RewardWrapper):
-    """Reward +1 for reaching the goal and -0.01 for every other step.
-
-    MiniGrid's own goal reward shrinks with the number of steps taken; this one depends only on (s, a, s').
-    """
+    """Reward +1 for reaching the goal and -0.01 for every other step."""
 
     def reward(self, reward):
+        # MiniGrid's own goal reward shrinks with the number of steps taken (so it is positive only at the goal);
+        # the reward returned here depends only on (s, a, s').
         if reward > 0:
             return 1.0
         return -0.01
 
 
 class FlatImageAndDirectionWrapper(gym.ObservationWrapper):
-    """Turns the (width, height, 3) grid image into one flat vector in [0, 1] and appends the agent's direction.
-
-    The three channels of a cell are (object type, colour, state); each is divided by its largest value.
-    The direction (0..3) is appended as a one-hot vector of length 4.
-    """
+    """Turns the (width, height, 3) grid image into one flat vector in [0, 1] and appends the agent's direction."""
 
     def __init__(self, env):
         super().__init__(env)
-        flat_image_size = int(np.prod(env.observation_space.shape))
+        flat_image_size = int(np.prod(env.observation_space.shape))      # width * height * 3
+        # + 4 for the one-hot direction
         self.observation_space = gym.spaces.Box(low=0.0, high=1.0, shape=(flat_image_size + 4,), dtype=np.float32)
 
     def observation(self, observation):
         image = observation.astype(np.float32)
+        # the three channels of a cell, each divided by its largest value
         image[:, :, 0] /= 10.0      # object type
         image[:, :, 1] /= 5.0       # colour
         image[:, :, 2] /= 3.0       # state (door open / closed / locked)
-        direction_one_hot = np.zeros(4, dtype=np.float32)
+        direction_one_hot = np.zeros(4, dtype=np.float32)      # the direction is 0..3
         direction_one_hot[self.env.unwrapped.agent_dir] = 1.0
         return np.concatenate([image.flatten(), direction_one_hot])
 
@@ -185,15 +180,14 @@ def make_env(env_id, seed, action_set, max_steps=-1):
     env = ImgObsWrapper(env)        # keep only the grid image of the observation dictionary
     env = FlatImageAndDirectionWrapper(env)
     env = gym.wrappers.RecordEpisodeStatistics(env)
-    env.action_space.seed(seed)
+    env.action_space.seed(seed)     # makes the random exploration actions repeatable for a given seed
     return env
 
 
 def update_key_door_flags(env, has_picked_key, has_opened_door):
-    """(has_picked_key, has_opened_door) for the environment's current state.
-
-    Both flags are sticky within an episode: once the key has been carried or the door has been open, they stay True.
-    """
+    """(has_picked_key, has_opened_door) for the environment's current state."""
+    # Both flags are sticky within an episode: they are only ever switched on here, so once the key has been
+    # carried or the door has been open they stay True.
     carried_object = env.unwrapped.carrying
     if carried_object is not None and carried_object.type == "key":
         has_picked_key = True
@@ -277,13 +271,13 @@ def epsilon_at_step(args, step):
     decay_steps = args.exploration_fraction * args.total_timesteps
     progress = min(step / decay_steps, 1.0)          # 0 at the start, 1 once the decay is over
 
-    if args.epsilon_schedule == "linear":
+    if args.epsilon_schedule == "linear":            # straight line from start to end, then constant at end
         return max((end - start) / decay_steps * step + start, end)
-    if args.epsilon_schedule == "polynomial":        # slow at first, then faster
+    if args.epsilon_schedule == "polynomial":        # cubic: falls fast at first, then flattens towards end
         return end + (start - end) * (1.0 - progress) ** 3.0
-    if args.epsilon_schedule == "cosine":
+    if args.epsilon_schedule == "cosine":            # half a cosine wave: flat at both ends, steepest in the middle
         return end + (start - end) * (0.5 * (1.0 + np.cos(np.pi * progress)))
-    if args.epsilon_schedule == "exponential":
+    if args.epsilon_schedule == "exponential":       # multiplied by the same factor every step
         return start * ((end / start) ** progress)
     if args.epsilon_schedule == "cyclic":            # three cosine decays in a row; each restart boosts exploration again
         cycle_length = args.total_timesteps / 3
@@ -303,26 +297,18 @@ def epsilon_at_step(args, step):
 # ============================================================================
 
 def train(args, double_dqn, penalty_type):
-    """
-    Trains one agent and writes config.json, episodes.csv, metrics.csv, the state-action counts and q_net.pt to
-    <results_dir>/<env_id>__<exp_name>__<seed>__<timestamp>/.
-
-    double_dqn      True:   y = r + gamma * Q_target(s', argmax_a Q_online(s', a))     (Double DQN)
-                    False:  y = r + gamma * max_a Q_target(s', a)                       (DQN)
-    penalty_type    "none":     the agent learns from the environment reward r
-                    "stuck":    r + args.stuck_penalty whenever the observation does not change
-                    "learned":  r - penalty(s, s'), where the penalty comes from a learned head (learned_penalty.py)
-    """
+    """Trains one agent and writes its logs and trained networks to <results_dir>/<env_id>__<exp_name>__<seed>__<timestamp>/."""
     random.seed(args.seed)
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
-    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.deterministic = True       # cuDNN uses only deterministic algorithms, for repeatable GPU runs
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     # ---- run folder and loggers ----
     run_name = f"{args.env_id}__{args.exp_name}__{args.seed}__{int(time.time())}"
     run_dir = Path(args.results_dir) / run_name
     run_dir.mkdir(parents=True, exist_ok=True)
+    # every command-line argument plus the two choices made by the entry script
     config = dict(vars(args), double_dqn=double_dqn, penalty_type=penalty_type)
     with open(run_dir / "config.json", "w", encoding="utf-8") as config_file:
         json.dump(config, config_file, indent=2)
@@ -444,8 +430,9 @@ def train(args, double_dqn, penalty_type):
         next_observation, env_reward, terminated, truncated, _ = env.step(action)
         observation_unchanged = bool(np.array_equal(observation, next_observation))     # e.g. the agent walked into a wall
 
-        # ---- penalty of this transition (zero or negative) ----
+        # ---- penalty of this transition (zero or negative), added to the reward the agent learns from ----
         if penalty_type == "learned":
+            # r - penalty(s, s'), where the penalty comes from the learned head (learned_penalty.py).
             # The head sees only the transition s -> s', never the action.
             next_has_key, next_door_open = update_key_door_flags(env, has_picked_key, has_opened_door)
             next_x, next_y = env.unwrapped.agent_pos
@@ -462,9 +449,9 @@ def train(args, double_dqn, penalty_type):
             if args.penalty_learning == "hindsight":
                 penalty_trainer.remember_transition(state_index, next_state_index, full_state, next_full_state)
         elif penalty_type == "stuck" and observation_unchanged:
-            penalty = args.stuck_penalty
+            penalty = args.stuck_penalty        # r + stuck_penalty whenever the observation does not change
         else:
-            penalty = 0.0
+            penalty = 0.0                       # "none", or a "stuck" agent that moved: the environment reward r alone
         recent_stuck.append(float(observation_unchanged))
         recent_penalty.append(float(penalty))
 
@@ -535,10 +522,12 @@ def train(args, double_dqn, penalty_type):
             # TD target y = r + gamma * Q(s', a*) * (1 - terminated); no gradient flows through the target
             with torch.no_grad():
                 if double_dqn:
+                    # Double DQN: y = r + gamma * Q_target(s', argmax_a Q_online(s', a))
                     # the online network selects a*, the target network evaluates it
                     best_next_actions = q_net(batch_next_observations).argmax(dim=1, keepdim=True)                  # (batch, 1)
                     next_q_values = target_net(batch_next_observations).gather(1, best_next_actions).squeeze(1)     # (batch,)
                 else:
+                    # DQN: y = r + gamma * max_a Q_target(s', a)
                     # the target network both selects and evaluates a*, which overestimates Q
                     next_q_values = target_net(batch_next_observations).max(dim=1).values                          # (batch,)
                 td_target = batch_rewards + args.gamma * next_q_values * (1.0 - batch_terminated)
@@ -572,6 +561,7 @@ def train(args, double_dqn, penalty_type):
                 "mean_penalty": float(np.mean(recent_penalty)) if recent_penalty else 0.0,
             }
             if penalty_type == "learned":
+                # "" leaves the CSV cell empty while no transition of that kind has been seen
                 metric_row["penalty_prob_stuck"] = float(np.mean(recent_score_stuck)) if recent_score_stuck else ""
                 metric_row["penalty_prob_move"] = float(np.mean(recent_score_moved)) if recent_score_moved else ""
                 metric_row["head_loss"] = penalty_trainer.last_head_loss

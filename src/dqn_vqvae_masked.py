@@ -78,7 +78,8 @@ class VectorQuantizer(nn.Module):
     def __init__(self, num_embeddings, embedding_dim):
         super().__init__()
         self.num_embeddings = num_embeddings
-        self.embedding = nn.Embedding(num_embeddings, embedding_dim)
+        self.embedding = nn.Embedding(num_embeddings, embedding_dim)        # the codebook: one row per code
+        # small uniform start in [-1/K, 1/K], the initialisation of the original VQ-VAE
         self.embedding.weight.data.uniform_(-1.0 / num_embeddings, 1.0 / num_embeddings)
 
     def forward(self, encoder_outputs):
@@ -90,9 +91,10 @@ class VectorQuantizer(nn.Module):
             + torch.sum(codebook ** 2, dim=1)
             - 2 * torch.matmul(encoder_outputs, codebook.t())
         )
-        code_indices = torch.argmin(distances, dim=1)
-        quantized = self.embedding(code_indices)
+        code_indices = torch.argmin(distances, dim=1)                       # (batch,): the nearest code of each row
+        quantized = self.embedding(code_indices)                            # z_q: (batch, embedding_dim)
 
+        # The two terms have the same value but move different weights: detach() blocks the gradient on one side.
         commitment_loss = F.mse_loss(quantized.detach(), encoder_outputs)      # keeps z_e close to its code
         codebook_loss = F.mse_loss(quantized, encoder_outputs.detach())        # pulls the chosen codes towards z_e
         vq_loss = codebook_loss + COMMITMENT_COST * commitment_loss
@@ -101,8 +103,8 @@ class VectorQuantizer(nn.Module):
         quantized = encoder_outputs + (quantized - encoder_outputs).detach()
 
         # Perplexity = exp(entropy of code usage in this batch): the effective number of codes in use.
-        code_usage = F.one_hot(code_indices, self.num_embeddings).float().mean(dim=0)      # (num_embeddings,)
-        perplexity = torch.exp(-torch.sum(code_usage * torch.log(code_usage + 1e-10)))
+        code_usage = F.one_hot(code_indices, self.num_embeddings).float().mean(dim=0)      # (num_embeddings,): share of the batch on each code
+        perplexity = torch.exp(-torch.sum(code_usage * torch.log(code_usage + 1e-10)))     # 1e-10 avoids log(0) for unused codes
 
         return quantized, vq_loss, code_indices, perplexity
 
@@ -175,11 +177,11 @@ class ReplayBuffer:
         self.rewards[self.position] = reward
         self.next_observations[self.position] = next_observation
         self.terminated[self.position] = terminated
-        self.position = (self.position + 1) % self.capacity
+        self.position = (self.position + 1) % self.capacity      # wrap around: the oldest transition is overwritten
         self.size = min(self.size + 1, self.capacity)
 
     def sample(self, batch_size):
-        buffer_indices = np.random.randint(0, self.size, size=batch_size)
+        buffer_indices = np.random.randint(0, self.size, size=batch_size)      # uniform, with replacement
         return (
             torch.tensor(self.observations[buffer_indices], device=self.device),
             torch.tensor(self.actions[buffer_indices], device=self.device),
@@ -194,20 +196,14 @@ class ReplayBuffer:
 # ============================================================================
 
 def episode_reached_goal(env_id, episode_return, episode_length):
-    """1.0 if the episode counts as solved, else 0.0.  Each environment has its own criterion:
-
-      MountainCar   the flag was reached before the 200-step time limit
-      CartPole      return of at least 195
-      Acrobot       the bar was reached before the 500-step time limit (return above -500)
-      others        positive return (for LunarLander: landed, fully or partially)
-    """
+    """1.0 if the episode counts as solved, else 0.0.  Each environment has its own criterion."""
     if "MountainCar" in env_id:
-        return 1.0 if episode_length < 200 else 0.0
+        return 1.0 if episode_length < 200 else 0.0         # the flag was reached before the 200-step time limit
     if "CartPole" in env_id:
-        return 1.0 if episode_return >= 195.0 else 0.0
+        return 1.0 if episode_return >= 195.0 else 0.0      # the pole stayed up for at least 195 steps (+1 per step)
     if "Acrobot" in env_id:
-        return 1.0 if episode_return > -500.0 else 0.0
-    return 1.0 if episode_return > 0.0 else 0.0
+        return 1.0 if episode_return > -500.0 else 0.0      # the bar was reached before the 500-step time limit (-1 per step)
+    return 1.0 if episode_return > 0.0 else 0.0             # other tasks: positive return (LunarLander: landed, fully or partially)
 
 
 def train(args):
@@ -215,6 +211,7 @@ def train(args):
     run_name = f"{args.env_id}__{exp_name}__{args.seed}__{int(time.time())}"
     run_dir = Path(args.results_dir) / run_name
     run_dir.mkdir(parents=True, exist_ok=True)
+    # every command-line argument, with the resolved experiment name and the run-folder name
     config = dict(vars(args), exp_name=exp_name, run_name=run_name)
     with open(run_dir / "config.json", "w", encoding="utf-8") as config_file:
         json.dump(config, config_file, indent=4)
@@ -259,13 +256,13 @@ def train(args):
             epoch_reconstruction_loss = 0.0
             epoch_vq_loss = 0.0
             epoch_perplexity = 0.0
-            for (batch_states,) in data_loader:
+            for (batch_states,) in data_loader:        # a TensorDataset yields 1-tuples
                 vqvae_optimizer.zero_grad()
                 encoder_outputs = vqvae.encoder(batch_states)                                   # z_e
                 quantized, vq_loss, _, perplexity = vqvae.vq_layer(encoder_outputs)             # z_q
                 reconstructed_states = vqvae.decoder(quantized)
                 reconstruction_loss = F.mse_loss(reconstructed_states, batch_states)
-                vqvae_loss = reconstruction_loss + vq_loss
+                vqvae_loss = reconstruction_loss + vq_loss                                      # trains encoder, codebook and decoder together
                 vqvae_loss.backward()
                 vqvae_optimizer.step()
                 epoch_reconstruction_loss += reconstruction_loss.item()
@@ -307,7 +304,7 @@ def train(args):
     last_td_loss = np.nan
     last_mean_q = 0.0
     last_max_q = 0.0
-    decay_steps = args.exploration_fraction * args.total_timesteps
+    decay_steps = args.exploration_fraction * args.total_timesteps      # epsilon reaches end_epsilon after this many steps
 
     progress_bar = tqdm(range(args.total_timesteps), desc=f"{args.env_id} [{exp_name}]")
     for global_step in progress_bar:

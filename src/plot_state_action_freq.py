@@ -22,12 +22,10 @@ plt.rcParams["font.sans-serif"] = ["DejaVu Sans", "Arial", "Helvetica"]
 
 
 def find_trained_models(results_dir, env_id, exp_name):
-    """{seed: (path of q_net.pt, epsilon schedule of the run)} of one experiment.
-
-    Run folders are named <env_id>__<exp_name>__<seed>__<timestamp>; when a seed was run more than once, the
-    newest run is used.
-    """
+    """{seed: (path of q_net.pt, epsilon schedule of the run)} of one experiment."""
     models = {}
+    # Run folders are named <env_id>__<exp_name>__<seed>__<timestamp>.  They are read in sorted (= time) order,
+    # so when a seed was run more than once the newest run replaces the older ones.
     for run_dir in sorted(Path(results_dir).glob(f"{env_id}__{exp_name}__*")):
         if not (run_dir / "q_net.pt").exists() or not (run_dir / "config.json").exists():
             continue
@@ -41,16 +39,13 @@ def find_trained_models(results_dir, env_id, exp_name):
 
 
 def evaluate_agent(env, q_net, num_episodes, seed, epsilon, device):
-    """Runs the agent for num_episodes episodes; episode i is reset with seed + i.
-
-    Returns
-      visit_counts           (width, height)                   number of steps the agent stood on each cell
-      state_action_counts    (width, height, num_actions, 4)   actions taken on each cell, by facing direction
-    """
+    """Runs the agent for num_episodes episodes and returns where it stood and which actions it took there."""
+    # (width, height): number of steps the agent stood on each cell
     visit_counts = np.zeros((env.unwrapped.width, env.unwrapped.height), dtype=int)
+    # (width, height, num_actions, 4): actions taken on each cell, by facing direction
     state_action_counts = np.zeros((env.unwrapped.width, env.unwrapped.height, env.action_space.n, 4), dtype=int)
     for episode in range(num_episodes):
-        observation, _ = env.reset(seed=seed + episode)
+        observation, _ = env.reset(seed=seed + episode)     # episode i is reset with seed + i
         done = False
         while not done:
             agent_x, agent_y = env.unwrapped.agent_pos
@@ -61,6 +56,7 @@ def evaluate_agent(env, q_net, num_episodes, seed, epsilon, device):
             else:
                 with torch.no_grad():
                     q_values = q_net(torch.tensor(observation, dtype=torch.float32, device=device).unsqueeze(0)).squeeze(0)   # (num_actions,)
+                # indices of all actions that share the highest Q-value
                 best_actions = (q_values == torch.max(q_values)).nonzero(as_tuple=True)[0].tolist()
                 action = int(random.choice(best_actions))       # ties are broken at random
 
@@ -72,11 +68,12 @@ def evaluate_agent(env, q_net, num_episodes, seed, epsilon, device):
 
 
 def action_symbol(action_name, facing_direction):
-    """Text drawn for an action.  "forward" shows the direction of the move.  "left" and "right" are turns on the
-    spot, so they get a rotation glyph: a loop of turns in one cell must not look like a blocked move."""
+    """Text drawn for an action: its abbreviation, preceded by an arrow for a move and a rotation glyph for a turn."""
     abbreviation = ACTION_ABBREVIATIONS[action_name]
     if action_name == "forward":
-        return f"{DIRECTION_ARROWS[facing_direction]} {abbreviation}"
+        return f"{DIRECTION_ARROWS[facing_direction]} {abbreviation}"      # the arrow shows the direction of the move
+    # "left" and "right" are turns on the spot, so they get a rotation glyph instead of an arrow:
+    # a loop of turns in one cell must not look like a blocked move.
     if action_name == "left":
         return f"↺ {abbreviation}"
     if action_name == "right":
@@ -85,10 +82,8 @@ def action_symbol(action_name, facing_direction):
 
 
 def plot_evaluation(env_id, seed, epsilon, agents, num_episodes, action_set, plots_dir):
-    """Evaluates the agents of one seed and writes one figure with a panel per agent.
-
-    agents: list of (label, path of q_net.pt), with None as path when no trained model was found.
-    """
+    """Evaluates the agents of one seed and writes one figure with a panel per agent."""
+    # agents: list of (label, path of q_net.pt), with None as path when no trained model was found
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     env = make_env(env_id, seed, action_set)
     observation_dim = int(np.prod(env.observation_space.shape))
@@ -132,8 +127,9 @@ def plot_evaluation(env_id, seed, epsilon, agents, num_episodes, action_set, plo
         visit_counts, state_action_counts = evaluate_agent(env, q_net, num_episodes, seed, epsilon, device)
 
         # ---- layout markers ----
+        # the start marker sits in the top-left corner of its cell, so it does not cover the text in the centre
         marker, = axis.plot(start_position[0] - 0.35, start_position[1] - 0.35, "bo", markersize=9, markeredgecolor="white")
-        legend_markers.setdefault("Start", marker)
+        legend_markers.setdefault("Start", marker)      # setdefault keeps only the first marker of each kind for the legend
         if goal_position is not None:
             marker, = axis.plot(goal_position[0], goal_position[1], "g*", markersize=14, markeredgecolor="white")
             legend_markers.setdefault("Goal", marker)
@@ -148,6 +144,8 @@ def plot_evaluation(env_id, seed, epsilon, agents, num_episodes, action_set, plo
             legend_markers.setdefault("Key", marker)
 
         # ---- visit heatmap ----
+        # log(1 + visits), so that a few heavily visited cells do not wash out the others.
+        # The counts are indexed [x, y] but imshow expects [row = y, column = x], hence the transpose.
         image = axis.imshow(np.log1p(visit_counts.T), origin="upper", cmap="Blues", alpha=0.50, aspect="equal")
         axis.set_title(f"{label}\nAction Counts", fontsize=12, fontweight="bold", pad=8)
         colour_bar = figure.colorbar(image, ax=axis, fraction=0.046, pad=0.04)
@@ -195,14 +193,14 @@ def plot_evaluation(env_id, seed, epsilon, agents, num_episodes, action_set, plo
     action_key = "   |   ".join(f"{ACTION_ABBREVIATIONS[action_name]} = {action_name}" for action_name in names)
     figure.text(0.5, 0.02, f"Action key:  {action_key}", ha="center", va="bottom", fontsize=10, fontweight="medium",
                 bbox=dict(boxstyle="round,pad=0.4", facecolor="#ffffff", edgecolor="#cccccc", alpha=0.95))
-    plt.tight_layout(rect=[0, 0.05, 1, 0.90])
+    plt.tight_layout(rect=[0, 0.05, 1, 0.90])       # leaves room for the action key below and the legend and title above
 
     output_dir = Path(plots_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     if epsilon == 0.0:
         epsilon_suffix = "_q_values"
     else:
-        epsilon_suffix = f"_eps_{epsilon:g}".replace(".", "_")
+        epsilon_suffix = f"_eps_{epsilon:g}".replace(".", "_")      # e.g. 0.05 -> "_eps_0_05"
     output_path = output_dir / f"{env_id}_test_seed{seed}{epsilon_suffix}.png"
     plt.savefig(output_path, dpi=200, bbox_inches="tight")
     plt.close(figure)
@@ -232,6 +230,7 @@ if __name__ == "__main__":
             columns.append((label, find_trained_models(args.results_dir, args.env_id, exp_name)))
         seeds = [args.seed]
     else:
+        # `or`: the older experiment name is only looked up when the current one has no trained model
         baseline_models = (find_trained_models(args.results_dir, args.env_id, "ddqn_baseline")
                            or find_trained_models(args.results_dir, args.env_id, "dqn_baseline"))
         shaped_models = (find_trained_models(args.results_dir, args.env_id, "ddqn_reward_shaping")
