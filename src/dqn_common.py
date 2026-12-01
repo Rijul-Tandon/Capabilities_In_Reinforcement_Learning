@@ -1,6 +1,6 @@
-"""The DQN / Double DQN trainer shared by all MiniGrid agents: configuration, environment, Q-network, replay buffer,
-exploration schedule and training loop.  The entry scripts (dqn_vanilla.py, ddqn_*.py) choose the TD target and
-the penalty type and call train()."""
+"""The DQN / Double DQN trainer shared by all MiniGrid agents: configuration, environment, Q-network, replay buffer
+and training loop.  The entry scripts (dqn_vanilla.py, ddqn_*.py) choose the TD target and the penalty type and
+call train()."""
 
 import argparse
 import csv
@@ -20,22 +20,54 @@ from minigrid.wrappers import FullyObsWrapper, ImgObsWrapper
 from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
 
-from learned_penalty import DiscreteStateSpace, HindsightPenaltyTrainer, MetaGradientPenaltyTrainer, TransitionPenaltyHead
-
 
 # ============================================================================
 # CONFIGURATION
 # ============================================================================
+# Every hyperparameter of the MiniGrid agents is decided in this section and nowhere else: the constants are the
+# same in every run, and parse_args sets the three settings that depend on the grid size.
+
+# Q-learning
+LEARNING_RATE = 0.00171
+GAMMA = 0.95                        # discount factor
+HIDDEN_SIZE = 256                   # units in each of the two hidden layers
+BUFFER_SIZE = 30000                 # replay buffer capacity, in transitions
+BATCH_SIZE = 128
+LEARNING_STARTS = 2000              # steps collected before the first update
+TRAIN_FREQUENCY = 10                # one gradient step every this many env steps
+TARGET_NETWORK_FREQUENCY = 264      # copy q_net -> target_net every this many env steps
+
+# Exploration (epsilon-greedy): epsilon decays linearly from START_EPSILON to the end epsilon of the grid size (parse_args)
+START_EPSILON = 1.0
+
+# Penalty of the two shaped agents.  This line is the only place that decides its size.
+#   ddqn_reward_shaping.py:  PENALTY is added to the reward whenever the observation does not change
+#   ddqn_learned_penalty.py: PENALTY * score is added to the reward, with a learned score in (0, 1), so |PENALTY| is the cap
+PENALTY = -1.0
+
+# Learned penalty (ddqn_learned_penalty.py, learned_penalty.py).  A table holds one learnable number, a logit, for
+# every transition s -> s' the agent has made so far; the penalty of a transition is PENALTY * sigmoid(logit[s, s']).
+# A state s is the full state of the environment: (x, y, direction), and in DoorKey also (key picked, door opened).
+PENALTY_START = -0.001              # penalty of every transition before the table has learned anything; training can then
+                                    # move each one anywhere between 0 and PENALTY
+PENALTY_LR = 5e-3                   # Adam learning rate of the table
+PENALTY_META_TEMPERATURE = 0.1      # tau of the softmax that turns the agent's Q-values into action probabilities
+                                    # in the objective the table is trained on (learned_penalty.py, step 3)
+
+LOG_INTERVAL = 1000                 # steps between two rows of metrics.csv
+MAX_GRADIENT_NORM = 10.0            # gradients are clipped to this norm before every optimizer step
+MINIGRID_ACTION_NAMES = ["left", "right", "forward", "pickup", "drop", "toggle", "done"]   # MiniGrid action indices 0..6
+
 
 def parse_args(default_exp_name):
-    """Every hyperparameter of a run.  Each one can be overridden from the command line, e.g. --gamma 0.99."""
+    """The settings of one run: the command-line arguments, plus the settings that follow from the grid size."""
     parser = argparse.ArgumentParser()
 
     # Experiment
     parser.add_argument("--exp-name", type=str, default=default_exp_name)   # agent label in run-folder names and plot legends
     parser.add_argument("--env-id", type=str, default="MiniGrid-Empty-Random-6x6-v0")
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--total-timesteps", type=int, default=200000)
+    parser.add_argument("--total-timesteps", type=int, default=None)   # only for short test runs; otherwise set by the grid size below
     parser.add_argument("--results-dir", type=str, default="results")
     parser.add_argument("--load-model", type=str, default="")   # path of a q_net.pt to start from (transfer); empty = train from scratch
 
@@ -44,43 +76,24 @@ def parse_args(default_exp_name):
     parser.add_argument("--max-steps", type=int, default=-1)     # step limit of an episode; -1 keeps MiniGrid's own limit
     parser.add_argument("--action-set", choices=["task", "full"], default="task")   # task: only the actions the task needs; full: all 7
 
-    # Q-learning
-    parser.add_argument("--learning-rate", type=float, default=0.00171)
-    parser.add_argument("--gamma", type=float, default=0.95)                    # discount factor
-    parser.add_argument("--hidden-size", type=int, default=256)                 # units in each of the two hidden layers
-    parser.add_argument("--buffer-size", type=int, default=30000)               # replay buffer capacity, in transitions
-    parser.add_argument("--batch-size", type=int, default=128)
-    parser.add_argument("--learning-starts", type=int, default=2000)            # steps collected before the first update
-    parser.add_argument("--train-frequency", type=int, default=10)              # one gradient step every this many env steps
-    parser.add_argument("--target-network-frequency", type=int, default=264)    # copy q_net -> target_net every this many env steps
+    args = parser.parse_args()
 
-    # Exploration: epsilon decays from start to end over the first exploration_fraction of training
-    parser.add_argument("--exploration-strategy", choices=["epsilon_greedy", "softmax"], default="epsilon_greedy")
-    parser.add_argument("--epsilon-schedule", choices=["linear", "polynomial", "hardcoded", "cosine", "exponential", "cyclic"],
-                        default="polynomial")
-    parser.add_argument("--start-e", dest="start_epsilon", type=float, default=1.0)
-    parser.add_argument("--end-e", dest="end_epsilon", type=float, default=0.01)
-    parser.add_argument("--exploration-fraction", type=float, default=0.75)
-
-    # Fixed penalty (ddqn_reward_shaping.py): added to the reward when the observation does not change
-    parser.add_argument("--stuck-penalty", type=float, default=-1.0)
-
-    # Learned penalty (ddqn_learned_penalty.py); the method is explained in learned_penalty.py
-    parser.add_argument("--penalty-learning", choices=["meta", "hindsight"], default="meta")   # how the head is trained
-    parser.add_argument("--penalty-state", choices=["position_dir", "position", "full"], default="position_dir")   # state that indexes the head
-    parser.add_argument("--penalty-rank", type=int, default=0)                     # 0: full N x N table; r > 0: low-rank table U V^T
-    parser.add_argument("--penalty-scale", type=float, default=0.02)               # cap: penalty = scale * sigmoid(logit)
-    parser.add_argument("--penalty-lr", type=float, default=5e-3)                  # Adam learning rate of the head
-    parser.add_argument("--penalty-init-std", type=float, default=0.1)             # meta: the table starts at N(0, std)
-    parser.add_argument("--penalty-meta-temperature", type=float, default=0.1)     # meta: softmax temperature of the policy in J
-    parser.add_argument("--penalty-init-logit", type=float, default=-2.0)          # hindsight: initial bias (-2 -> score 0.12)
-
-    return parser.parse_args()
-
-
-LOG_INTERVAL = 1000            # steps between two rows of metrics.csv
-MAX_GRADIENT_NORM = 10.0       # gradients are clipped to this norm before every optimizer step
-MINIGRID_ACTION_NAMES = ["left", "right", "forward", "pickup", "drop", "toggle", "done"]   # MiniGrid action indices 0..6
+    # Settings that depend on the grid size named in --env-id (larger grids train longer and keep exploring more)
+    if "10x10" in args.env_id:
+        grid_total_timesteps = 1_000_000
+        args.exploration_fraction = 0.80        # epsilon decays over this fraction of training
+        args.end_epsilon = 0.1                  # epsilon stays at this value after the decay
+    elif "8x8" in args.env_id:
+        grid_total_timesteps = 500_000
+        args.exploration_fraction = 0.50
+        args.end_epsilon = 0.01
+    else:                                       # 6x6, and environments without one of the sizes above in their name
+        grid_total_timesteps = 200_000
+        args.exploration_fraction = 0.50
+        args.end_epsilon = 0.01
+    if args.total_timesteps is None:
+        args.total_timesteps = grid_total_timesteps
+    return args
 
 
 # ============================================================================
@@ -104,14 +117,10 @@ def minigrid_action_map(env_id, action_set):
         return None
     # "task": only the actions the environment needs, so the agent does not spend exploration on useless ones
     # (e.g. "drop" when there is nothing to drop).  The numbers are positions in MINIGRID_ACTION_NAMES.
-    if "Empty" in env_id or "FourRooms" in env_id:
+    if "Empty" in env_id:
         return [0, 1, 2]                # left, right, forward
-    if "MultiRoom" in env_id:
-        return [0, 1, 2, 5]             # + toggle (doors)
     if "DoorKey" in env_id:
         return [0, 1, 2, 3, 5]          # + pickup (key) and toggle (door)
-    if "UnlockPickup" in env_id:
-        return [0, 1, 2, 3, 4, 5]       # + drop (the key must be dropped before the box can be picked up)
     return None
 
 
@@ -262,37 +271,6 @@ class ReplayBuffer:
 
 
 # ============================================================================
-# EXPLORATION SCHEDULE
-# ============================================================================
-
-def epsilon_at_step(args, step):
-    """Probability of a random action at this step, for the chosen --epsilon-schedule."""
-    start, end = args.start_epsilon, args.end_epsilon
-    decay_steps = args.exploration_fraction * args.total_timesteps
-    progress = min(step / decay_steps, 1.0)          # 0 at the start, 1 once the decay is over
-
-    if args.epsilon_schedule == "linear":            # straight line from start to end, then constant at end
-        return max((end - start) / decay_steps * step + start, end)
-    if args.epsilon_schedule == "polynomial":        # cubic: falls fast at first, then flattens towards end
-        return end + (start - end) * (1.0 - progress) ** 3.0
-    if args.epsilon_schedule == "cosine":            # half a cosine wave: flat at both ends, steepest in the middle
-        return end + (start - end) * (0.5 * (1.0 + np.cos(np.pi * progress)))
-    if args.epsilon_schedule == "exponential":       # multiplied by the same factor every step
-        return start * ((end / start) ** progress)
-    if args.epsilon_schedule == "cyclic":            # three cosine decays in a row; each restart boosts exploration again
-        cycle_length = args.total_timesteps / 3
-        cycle_progress = (step % cycle_length) / cycle_length
-        return end + (start - end) * (0.5 * (1.0 + np.cos(np.pi * cycle_progress)))
-    # "hardcoded": three fixed levels, independent of start, end and exploration_fraction
-    training_progress = step / args.total_timesteps
-    if training_progress < 0.10:
-        return 1.0
-    if training_progress < 0.50:
-        return 0.7
-    return 0.1
-
-
-# ============================================================================
 # TRAINING
 # ============================================================================
 
@@ -308,8 +286,15 @@ def train(args, double_dqn, penalty_type):
     run_name = f"{args.env_id}__{args.exp_name}__{args.seed}__{int(time.time())}"
     run_dir = Path(args.results_dir) / run_name
     run_dir.mkdir(parents=True, exist_ok=True)
-    # every command-line argument plus the two choices made by the entry script
-    config = dict(vars(args), double_dqn=double_dqn, penalty_type=penalty_type)
+    # the settings of parse_args, the fixed hyperparameters, and the two choices made by the entry script
+    config = dict(
+        vars(args),
+        learning_rate=LEARNING_RATE, gamma=GAMMA, hidden_size=HIDDEN_SIZE, buffer_size=BUFFER_SIZE, batch_size=BATCH_SIZE,
+        learning_starts=LEARNING_STARTS, train_frequency=TRAIN_FREQUENCY, target_network_frequency=TARGET_NETWORK_FREQUENCY,
+        start_epsilon=START_EPSILON, penalty=PENALTY,
+        penalty_start=PENALTY_START, penalty_lr=PENALTY_LR, penalty_meta_temperature=PENALTY_META_TEMPERATURE,
+        double_dqn=double_dqn, penalty_type=penalty_type,
+    )
     with open(run_dir / "config.json", "w", encoding="utf-8") as config_file:
         json.dump(config, config_file, indent=2)
 
@@ -321,7 +306,7 @@ def train(args, double_dqn, penalty_type):
     episode_writer = csv.DictWriter(episode_file, fieldnames=["global_step", "episodic_return", "episodic_length", "goal_reached", "epsilon"])
     metric_writer = csv.DictWriter(metric_file, fieldnames=[
         "global_step", "epsilon", "td_loss", "q_value", "max_q", "stuck_rate", "mean_penalty",
-        "penalty_prob_stuck", "penalty_prob_move", "head_loss", "head_wasted_fraction", "true_q_loss",   # learned penalty only
+        "penalty_prob_stuck", "penalty_prob_move", "head_loss", "true_q_loss",   # learned penalty only
     ])
     episode_writer.writeheader()
     metric_writer.writeheader()
@@ -339,30 +324,29 @@ def train(args, double_dqn, penalty_type):
 
     # ---- networks ----
     # q_net is trained and chooses the actions; target_net is a periodically refreshed copy that provides the TD targets.
-    q_net = QNetwork(observation_dim, num_actions, args.hidden_size).to(device)
-    target_net = QNetwork(observation_dim, num_actions, args.hidden_size).to(device)
+    q_net = QNetwork(observation_dim, num_actions, HIDDEN_SIZE).to(device)
+    target_net = QNetwork(observation_dim, num_actions, HIDDEN_SIZE).to(device)
+    learning_starts = LEARNING_STARTS
+    start_epsilon = START_EPSILON
     if args.load_model:
         # Continue from a trained network: no random warm-up, and exploration restarts at 0.3 instead of 1.0
         # so that the agent explores the new task without discarding what it already knows.
         print(f"[{args.exp_name}] Loading pre-trained model from {args.load_model}")
         q_net.load_state_dict(torch.load(args.load_model, map_location=device))
-        args.learning_starts = 0
-        args.start_epsilon = 0.3
+        learning_starts = 0
+        start_epsilon = 0.3
     target_net.load_state_dict(q_net.state_dict())
-    optimizer = torch.optim.Adam(q_net.parameters(), lr=args.learning_rate)
-    replay_buffer = ReplayBuffer(args.buffer_size, observation_shape, device)
+    optimizer = torch.optim.Adam(q_net.parameters(), lr=LEARNING_RATE)
+    replay_buffer = ReplayBuffer(BUFFER_SIZE, observation_shape, device)
 
-    # ---- learned penalty: a head over the enumerated states, and the rule that trains it ----
+    # ---- learned penalty: a table of one logit per transition made so far, and the rule that trains it ----
     if penalty_type == "learned":
-        state_space = DiscreteStateSpace(env, args.env_id, args.penalty_state)
-        penalty_head = TransitionPenaltyHead(state_space.size, args.penalty_rank).to(device)
-        if args.penalty_learning == "meta":
-            penalty_trainer = MetaGradientPenaltyTrainer(penalty_head, observation_dim, num_actions, device, args)
-        else:
-            penalty_trainer = HindsightPenaltyTrainer(penalty_head, device, args)
-        num_head_parameters = sum(parameter.numel() for parameter in penalty_head.parameters())
-        print(f"[{args.exp_name}] learned penalty head: state = {args.penalty_state}, {state_space.size} discrete states, "
-              f"{num_head_parameters:,} parameters, learning = {args.penalty_learning}")
+        # imported here, not at the top of the file, because learned_penalty imports this module
+        from learned_penalty import DiscreteStateSpace, MetaGradientPenaltyTrainer, TransitionPenaltyHead
+        state_space = DiscreteStateSpace(env, args.env_id)
+        penalty_head = TransitionPenaltyHead(state_space.size, num_actions).to(device)
+        penalty_trainer = MetaGradientPenaltyTrainer(penalty_head, observation_dim, num_actions, device)
+        print(f"[{args.exp_name}] learned penalty: {state_space.size} discrete states")
         recent_score_stuck = deque(maxlen=1000)     # head scores on transitions where the observation did not change
         recent_score_moved = deque(maxlen=1000)     # head scores on all other transitions
 
@@ -386,26 +370,20 @@ def train(args, double_dqn, penalty_type):
     last_mean_q = 0.0
     last_max_q = 0.0
 
+    decay_steps = args.exploration_fraction * args.total_timesteps      # epsilon reaches args.end_epsilon after this many steps
+
     progress_bar = tqdm(range(args.total_timesteps), desc=args.exp_name)
     for global_step in progress_bar:
 
-        # ---- choose an action ----
-        if args.exploration_strategy == "softmax":
-            # Sample a ~ softmax(Q(s, .) / temperature); the temperature falls linearly from 1.0 to 0.1 over 75% of training.
-            temperature = max(1.0 * (1.0 - global_step / (args.total_timesteps * 0.75)), 0.1)
-            epsilon = temperature       # written to the epsilon column of the logs
+        # ---- choose an action (epsilon-greedy) ----
+        # epsilon falls on a straight line from start_epsilon to end_epsilon over decay_steps, then stays at end_epsilon
+        epsilon = max((args.end_epsilon - start_epsilon) / decay_steps * global_step + start_epsilon, args.end_epsilon)
+        if random.random() < epsilon:
+            action = env.action_space.sample()
+        else:
             with torch.no_grad():
                 q_values = q_net(torch.tensor(observation, dtype=torch.float32, device=device).unsqueeze(0))    # (1, num_actions)
-                action_probabilities = torch.softmax(q_values / temperature, dim=1)
-                action = int(torch.multinomial(action_probabilities, num_samples=1).item())
-        else:
-            epsilon = epsilon_at_step(args, global_step)
-            if random.random() < epsilon:
-                action = env.action_space.sample()
-            else:
-                with torch.no_grad():
-                    q_values = q_net(torch.tensor(observation, dtype=torch.float32, device=device).unsqueeze(0))    # (1, num_actions)
-                    action = int(torch.argmax(q_values, dim=1).item())
+                action = int(torch.argmax(q_values, dim=1).item())
 
         # ---- count the (state, action) pair ----
         has_picked_key, has_opened_door = update_key_door_flags(env, has_picked_key, has_opened_door)
@@ -424,7 +402,6 @@ def train(args, double_dqn, penalty_type):
             state_action_counts_last_quarter[agent_x, agent_y, agent_direction, action, stage] += 1
         if penalty_type == "learned":
             state_index = state_space.index(agent_x, agent_y, agent_direction, has_picked_key, has_opened_door)
-            full_state = (int(agent_x), int(agent_y), int(agent_direction), bool(has_picked_key), bool(has_opened_door))
 
         # ---- act ----
         next_observation, env_reward, terminated, truncated, _ = env.step(action)
@@ -432,24 +409,23 @@ def train(args, double_dqn, penalty_type):
 
         # ---- penalty of this transition (zero or negative), added to the reward the agent learns from ----
         if penalty_type == "learned":
-            # r - penalty(s, s'), where the penalty comes from the learned head (learned_penalty.py).
+            # r + PENALTY * score(s, s'), where the score in (0, 1) comes from the learned head (learned_penalty.py).
             # The head sees only the transition s -> s', never the action.
             next_has_key, next_door_open = update_key_door_flags(env, has_picked_key, has_opened_door)
             next_x, next_y = env.unwrapped.agent_pos
             next_direction = env.unwrapped.agent_dir
             next_state_index = state_space.index(next_x, next_y, next_direction, next_has_key, next_door_open)
-            next_full_state = (int(next_x), int(next_y), int(next_direction), bool(next_has_key), bool(next_door_open))
+            # where the head keeps the logit of s -> s'; a transition made for the first time is added to the table here
+            transition_slot = penalty_head.slot(state_index, next_state_index)
             with torch.no_grad():
-                penalty_score = float(torch.sigmoid(penalty_head.logits(state_index, next_state_index)).item())   # in (0, 1)
-            penalty = -(args.penalty_scale * penalty_score)
+                penalty_score = float(torch.sigmoid(penalty_head.logits(transition_slot)).item())   # in (0, 1)
+            penalty = PENALTY * penalty_score       # between PENALTY (score 1) and 0 (score 0)
             if observation_unchanged:
                 recent_score_stuck.append(penalty_score)
             else:
                 recent_score_moved.append(penalty_score)
-            if args.penalty_learning == "hindsight":
-                penalty_trainer.remember_transition(state_index, next_state_index, full_state, next_full_state)
         elif penalty_type == "stuck" and observation_unchanged:
-            penalty = args.stuck_penalty        # r + stuck_penalty whenever the observation does not change
+            penalty = PENALTY                   # r + PENALTY whenever the observation does not change
         else:
             penalty = 0.0                       # "none", or a "stuck" agent that moved: the environment reward r alone
         recent_stuck.append(float(observation_unchanged))
@@ -458,9 +434,9 @@ def train(args, double_dqn, penalty_type):
         # ---- store the transition ----
         # `terminated` is stored, not `terminated or truncated`: when an episode is cut by the step limit, s' is an
         # ordinary state, so the TD target must still bootstrap from it.
-        if penalty_type == "learned" and args.penalty_learning == "meta":
+        if penalty_type == "learned":
             # The buffer keeps the TRUE reward; the head's current penalty is subtracted when the batch is sampled.
-            penalty_trainer.record_transition(replay_buffer.position, state_index, next_state_index)
+            penalty_trainer.record_transition(replay_buffer.position, transition_slot)
             replay_buffer.add(observation, action, float(env_reward), next_observation, float(terminated))
         else:
             replay_buffer.add(observation, action, float(env_reward + penalty), next_observation, float(terminated))
@@ -473,8 +449,6 @@ def train(args, double_dqn, penalty_type):
             # The reward is positive only on the step that reaches the goal.  (The episode return cannot be used:
             # with -0.01 per step it is negative for a goal reached after more than 100 steps.)
             reached_goal = env_reward > 0
-            if penalty_type == "learned" and args.penalty_learning == "hindsight":
-                penalty_trainer.end_episode(reached_goal)
             recent_goals.append(float(reached_goal))
             goal_rate = float(np.mean(recent_goals))
             best_goal_rate = max(best_goal_rate, goal_rate)
@@ -507,11 +481,11 @@ def train(args, double_dqn, penalty_type):
             episode_length = 0
 
         # ---- one gradient step on a replay batch ----
-        if global_step > args.learning_starts and global_step % args.train_frequency == 0:
+        if global_step > learning_starts and global_step % TRAIN_FREQUENCY == 0:
             (batch_observations, batch_actions, batch_rewards, batch_next_observations, batch_terminated,
-             buffer_indices) = replay_buffer.sample(args.batch_size)
+             buffer_indices) = replay_buffer.sample(BATCH_SIZE)
 
-            if penalty_type == "learned" and args.penalty_learning == "meta":
+            if penalty_type == "learned":
                 # First one meta-gradient step of the head on the true rewards of this batch,
                 # then the batch is shaped with the head as it is now.
                 penalty_trainer.update(q_net, target_net, batch_observations, batch_actions, batch_rewards,
@@ -530,7 +504,7 @@ def train(args, double_dqn, penalty_type):
                     # DQN: y = r + gamma * max_a Q_target(s', a)
                     # the target network both selects and evaluates a*, which overestimates Q
                     next_q_values = target_net(batch_next_observations).max(dim=1).values                          # (batch,)
-                td_target = batch_rewards + args.gamma * next_q_values * (1.0 - batch_terminated)
+                td_target = batch_rewards + GAMMA * next_q_values * (1.0 - batch_terminated)
 
             # Q(s, a) of the actions that were taken: (batch, num_actions) -> (batch,)
             q_values_taken = q_net(batch_observations).gather(1, batch_actions.unsqueeze(1)).squeeze(1)
@@ -546,7 +520,7 @@ def train(args, double_dqn, penalty_type):
             last_max_q = float(q_values_taken.max().item())
 
         # ---- refresh the target network ----
-        if global_step % args.target_network_frequency == 0:
+        if global_step % TARGET_NETWORK_FREQUENCY == 0:
             target_net.load_state_dict(q_net.state_dict())
 
         # ---- periodic metrics ----
@@ -565,10 +539,7 @@ def train(args, double_dqn, penalty_type):
                 metric_row["penalty_prob_stuck"] = float(np.mean(recent_score_stuck)) if recent_score_stuck else ""
                 metric_row["penalty_prob_move"] = float(np.mean(recent_score_moved)) if recent_score_moved else ""
                 metric_row["head_loss"] = penalty_trainer.last_head_loss
-                if args.penalty_learning == "meta":
-                    metric_row["true_q_loss"] = penalty_trainer.last_true_q_loss
-                else:
-                    metric_row["head_wasted_fraction"] = penalty_trainer.last_wasted_fraction
+                metric_row["true_q_loss"] = penalty_trainer.last_true_q_loss
             metric_writer.writerow(metric_row)
             metric_file.flush()
             tensorboard.add_scalar("losses/td_loss", last_td_loss, global_step)
@@ -580,6 +551,8 @@ def train(args, double_dqn, penalty_type):
     torch.save(q_net.state_dict(), run_dir / "q_net.pt")
     if penalty_type == "learned":
         torch.save(penalty_head.state_dict(), run_dir / "penalty_net.pt")
+        print(f"[{args.exp_name}] learned penalty: the agent made {len(penalty_head.slot_of_transition)} different transitions, "
+              f"one logit each (a table over all pairs of states would hold {state_space.size ** 2:,})")
     np.save(run_dir / "state_action_counts.npy", state_action_counts)
     np.save(run_dir / "state_action_counts_last_half.npy", state_action_counts_last_half)
     np.save(run_dir / "state_action_counts_last_quarter.npy", state_action_counts_last_quarter)

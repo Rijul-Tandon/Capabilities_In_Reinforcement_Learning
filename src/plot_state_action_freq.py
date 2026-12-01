@@ -11,9 +11,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 
-from dqn_common import QNetwork, action_names, make_env
+from dqn_common import HIDDEN_SIZE, QNetwork, action_names, make_env
 
-HIDDEN_SIZE = 256       # hidden units of the trained Q-networks (the --hidden-size default of the trainer)
 DIRECTION_ARROWS = {0: "→", 1: "↓", 2: "←", 3: "↑"}      # MiniGrid directions: 0 east, 1 south, 2 west, 3 north
 ACTION_ABBREVIATIONS = {"left": "L", "right": "R", "forward": "F", "pickup": "P", "drop": "Dp", "toggle": "T", "done": "Dn"}
 
@@ -22,7 +21,7 @@ plt.rcParams["font.sans-serif"] = ["DejaVu Sans", "Arial", "Helvetica"]
 
 
 def find_trained_models(results_dir, env_id, exp_name):
-    """{seed: (path of q_net.pt, epsilon schedule of the run)} of one experiment."""
+    """{seed: path of q_net.pt} of one experiment."""
     models = {}
     # Run folders are named <env_id>__<exp_name>__<seed>__<timestamp>.  They are read in sorted (= time) order,
     # so when a seed was run more than once the newest run replaces the older ones.
@@ -34,7 +33,7 @@ def find_trained_models(results_dir, env_id, exp_name):
         seed = config.get("seed", 1)
         if isinstance(seed, list):      # a multi-seed run lists all its seeds; it is filed under the first one
             seed = seed[0]
-        models[int(seed)] = (run_dir / "q_net.pt", config.get("epsilon_schedule", ""))
+        models[int(seed)] = run_dir / "q_net.pt"
     return models
 
 
@@ -220,7 +219,7 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=1)          # only used together with --model-spec
     args = parser.parse_args()
 
-    # One column of the figure per entry: (label, {seed: (model path, epsilon schedule)})
+    # One column of the figure per entry: (label, {seed: model path})
     if args.model_spec:
         columns = []
         for spec in args.model_spec:
@@ -249,14 +248,7 @@ if __name__ == "__main__":
     for seed in seeds:
         agents = []         # (label, path of q_net.pt or None) for this seed
         for label, models in columns:
-            if seed not in models:
-                agents.append((label, None))
-                continue
-            model_path, epsilon_schedule = models[seed]
-            if epsilon_schedule and not args.model_spec:
-                agents.append((f"{label} ({epsilon_schedule})", model_path))      # default panels also name the run's epsilon schedule
-            else:
-                agents.append((label, model_path))
+            agents.append((label, models.get(seed)))      # None when this agent has no trained model for the seed
 
         for epsilon in args.epsilons:
             mode = "Greedy Q-values" if epsilon == 0.0 else f"{epsilon * 100:g}% random exploration"

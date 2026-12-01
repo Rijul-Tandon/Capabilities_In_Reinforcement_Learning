@@ -1,12 +1,13 @@
 name: Run Learned-Penalty Experiments (MiniGrid, 200k Steps)
 
 # Tests the second layer of the action-masking pipeline on simple MiniGrid environments:
-# a one-layer head over the enumerated states scores every state transition and the score is the
+# a table holds one learned score for every state transition the agent has made, and the score is the
 # reward-shaping penalty (ddqn_learned_penalty) instead of the hand-written stuck penalty
-# (ddqn_reward_shaping).  By default the head starts at random, is capped at penalty_scale, and is trained
-# to maximise the TRUE episodic reward by a meta-gradient through the agent's TD step; "hindsight" trains it
-# from loop-erasure labels instead.  Baseline, manual-penalty and learned-penalty agents run on the same
-# seeds and are plotted together.
+# (ddqn_reward_shaping).  Every penalty starts at PENALTY_START (-0.001) and can grow up to PENALTY (-1); the table
+# is trained to maximise the TRUE episodic reward by a meta-gradient through the agent's TD step.  A state of the
+# table is the full state of the environment: (x, y, direction), and in DoorKey also (key picked, door opened).
+# PENALTY and the PENALTY_* settings are constants of src/dqn_common.py.  Baseline, manual-penalty and
+# learned-penalty agents run on the same seeds and are plotted together.
 
 on:
   workflow_dispatch:  # Trigger manually from GitHub UI or `gh workflow run`
@@ -28,31 +29,6 @@ on:
         description: 'Max steps per episode (-1 = env default)'
         required: false
         default: '-1'
-      exploration_strategy:
-        description: 'Exploration strategy: epsilon_greedy or softmax'
-        required: false
-        default: 'epsilon_greedy'
-      penalty_learning:
-        description: 'Learned penalty only: how the head is trained'
-        required: false
-        default: 'meta'
-        type: choice
-        options:
-          - meta
-          - hindsight
-      penalty_scale:
-        description: 'Learned penalty only: cap of the penalty (penalty = scale * score)'
-        required: false
-        default: '0.02'
-      penalty_state:
-        description: 'Learned penalty only: state that indexes the head'
-        required: false
-        default: 'position_dir'
-        type: choice
-        options:
-          - position_dir
-          - position
-          - full
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -86,7 +62,6 @@ jobs:
       matrix:
         agent: [ddqn_baseline, ddqn_reward_shaping, ddqn_learned_penalty]
         env_id: [MiniGrid-Empty-Random-6x6-v0, MiniGrid-DoorKey-6x6-v0]
-        decay: [linear]
         seed: ${{ fromJSON(needs.seeds.outputs.list) }}
 
     steps:
@@ -102,7 +77,7 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: "Run Agent (Dynamic Steps, environment-specific decay schedules)"
+      - name: Run Agent
         run: |
           MAX_STEPS="${{ github.event.inputs.max_steps || '-1' }}"
           GRID_SIZE="${{ github.event.inputs.grid_size || '6x6' }}"
@@ -110,37 +85,11 @@ jobs:
           # Replace 6x6 in the matrix env_id with the selected grid_size
           ENV_ID=$(echo "${{ matrix.env_id }}" | sed "s/6x6/$GRID_SIZE/")
 
-          if [ "$GRID_SIZE" = "10x10" ]; then
-            TIMESTEPS=1000000
-            EXPLORE_FRAC=0.80
-            END_E=0.1
-          elif [ "$GRID_SIZE" = "8x8" ]; then
-            TIMESTEPS=500000
-            EXPLORE_FRAC=0.50
-            END_E=0.01
-          else
-            TIMESTEPS=200000
-            EXPLORE_FRAC=0.50
-            END_E=0.01
-          fi
-          STRATEGY="${{ github.event.inputs.exploration_strategy || 'epsilon_greedy' }}"
-          PENALTY_LEARNING="${{ github.event.inputs.penalty_learning || 'meta' }}"
-          PENALTY_SCALE="${{ github.event.inputs.penalty_scale || '0.02' }}"
-          PENALTY_STATE="${{ github.event.inputs.penalty_state || 'position_dir' }}"
-
-          # The --penalty-* flags are read by ddqn_learned_penalty.py and ignored by the other two agents.
+          # Training length and exploration settings follow from the grid size inside src/dqn_common.py (parse_args).
           python src/${{ matrix.agent }}.py \
             --env-id $ENV_ID \
-            --total-timesteps $TIMESTEPS \
             --seed ${{ matrix.seed }} \
             --max-steps $MAX_STEPS \
-            --exploration-fraction $EXPLORE_FRAC \
-            --epsilon-schedule ${{ matrix.decay }} \
-            --end-e $END_E \
-            --exploration-strategy $STRATEGY \
-            --penalty-learning $PENALTY_LEARNING \
-            --penalty-scale $PENALTY_SCALE \
-            --penalty-state $PENALTY_STATE \
             --fixed-layout
 
       - name: Upload Run Results
@@ -203,6 +152,7 @@ jobs:
             python src/plot_state_action_freq.py --env-id $env --plots-dir "${PLOTS_DIR}/reward_comparison"
             python src/plot_training_action_freq.py --env-id $env --plots-dir "${PLOTS_DIR}/action_freq"
             # The learned penalty itself: stuck-vs-moving curves and the penalty table drawn on the grid
+            # (DoorKey: one set of figures per task stage: start, key picked up, door opened)
             python src/plot_learned_penalty.py --env-id $env --plots-dir "${PLOTS_DIR}/learned_penalty"
           done
 

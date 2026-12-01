@@ -12,7 +12,7 @@ compare four agent types:
 | **Random Agent** | Takes uniformly random actions. Establishes the performance floor. |
 | **Vanilla DQN** | Standard DQN using the original TD target (`max_a Q_target`). Prone to Q-value overestimation. |
 | **DDQN Baseline** | Double DQN — decouples action selection from evaluation to reduce overestimation. No reward shaping. |
-| **DDQN Reward-Shaped** | Same Double DQN with a penalty (`-0.10`) when an action causes no observable state change (e.g., walking into a wall). |
+| **DDQN Reward-Shaped** | Same Double DQN with a penalty (`-1.0`) when an action causes no observable state change (e.g., walking into a wall). |
 
 The reward shaping approach is a lightweight, environment-agnostic proxy for
 capability-aware learning: if an action has no effect, the agent should learn
@@ -22,7 +22,7 @@ to avoid it in that state.
 
 ## Environments
 
-We run experiments on three [MiniGrid](https://minigrid.farama.org/) environments
+We run experiments on two [MiniGrid](https://minigrid.farama.org/) environments
 of increasing difficulty:
 
 ### MiniGrid-Empty-8x8-v0
@@ -44,16 +44,6 @@ of increasing difficulty:
 | Randomization | Key position, door position, wall position, goal position all change every episode |
 | Actions Used | `left`, `right`, `forward`, `pickup`, `toggle` (5 actions) |
 | Difficulty | Hard — the agent must find a key, pick it up, navigate to the door, open it, then reach the goal |
-
-### MiniGrid-FourRooms-v0
-| Property | Value |
-|---|---|
-| Grid Size | 19 × 19 |
-| Layout | Fixed — four rooms connected by narrow doorways |
-| Goal | **Randomized** position |
-| Randomization | Agent start position and goal position change every episode |
-| Actions Used | `left`, `right`, `forward` (3 actions) |
-| Difficulty | Medium — larger map requiring efficient long-distance navigation |
 
 ---
 
@@ -98,7 +88,7 @@ Actions are restricted per environment using `MiniGridActionSubsetWrapper` to pr
 | 5      | `toggle`  | Open/close door or activate object in front                      |
 | 6      | `done`    | Unused                                                           |
 
-- **Empty / FourRooms:** Only actions 0, 1, 2 (navigation only)
+- **Empty:** Only actions 0, 1, 2 (navigation only)
 - **DoorKey:** Actions 0, 1, 2, 3, 5 (navigation + interaction)
 
 ---
@@ -110,7 +100,7 @@ We enforce a strictly Markovian reward structure across all environments:
 | Event | Reward | Description |
 |---|---|---|
 | Reaching the Goal | `+1.0` | Fixed goal reward |
-| Every Other Step | `-1.0` (or `-0.01` baseline) | Fixed step penalty dependent ONLY on transition $(s, a, s')$ |
+| Every Other Step | `-0.01` | Fixed step reward dependent ONLY on transition $(s, a, s')$ |
 
 This replaces step-count-dependent rewards, ensuring that the reward depends strictly on the current transition $(s, a, s')$.
 
@@ -122,19 +112,29 @@ This replaces step-count-dependent rewards, ensuring that the reward depends str
 Input (193) → Linear(256) → ReLU → Linear(256) → ReLU → Linear(num_actions)
 ```
 
-| Hyperparameter | Default Value |
+Every hyperparameter is decided in the configuration section at the top of `src/dqn_common.py`; this table only
+repeats those values.
+
+| Hyperparameter | Value |
 |---|---|
 | Hidden layers | 2 × 256 neurons |
 | Learning rate | 1.71e-3 (Adam optimizer) |
-| Replay buffer size | 10% of total timesteps (CleanRL default) |
+| Replay buffer size | 30,000 transitions |
 | Batch size | 128 |
-| Discount factor (γ) | 0.915 |
-| Target network update | Every 788 steps |
+| Discount factor (γ) | 0.95 |
+| Target network update | Every 264 steps |
 | Learning starts | After 2,000 random steps |
 | Train frequency | Every 10 environment steps |
 | Start epsilon | 1.0 (100% random) |
-| End epsilon | 0.1 (10% random — never drops below) |
-| Exploration fraction | 0.6 (epsilon decays over 60% of training, up to 80% on hard maps) |
+| Penalty (reward shaping; cap of the learned penalty) | -1.0 |
+
+Three settings depend on the grid size:
+
+| Grid size | Total timesteps | Exploration fraction | End epsilon |
+|---|---|---|---|
+| 6×6 | 200,000 | 0.5 | 0.01 |
+| 8×8 | 500,000 | 0.5 | 0.01 |
+| 10×10 | 1,000,000 | 0.8 | 0.1 |
 
 ---
 
@@ -203,7 +203,6 @@ The `run_comparison.ps1` script runs all three agents (random, baseline, shaped)
 ```powershell
 .\run_comparison.ps1 -EnvId "MiniGrid-Empty-8x8-v0" -Timesteps 100000
 .\run_comparison.ps1 -EnvId "MiniGrid-DoorKey-8x8-v0" -Timesteps 150000
-.\run_comparison.ps1 -EnvId "MiniGrid-FourRooms-v0" -Timesteps 100000
 ```
 
 ### Parallel execution (recommended)
@@ -247,7 +246,7 @@ results/MiniGrid-Empty-8x8-v0__dqn_baseline__1__1718300000/
 
 ## Key Design Decisions
 
-1. **Minimum epsilon = 0.1:** We let exploration decay to 10%. On hard environments (DoorKey, FourRooms, MultiRoom) we decay slowly over 80% of training.
+1. **Exploration grows with the grid size:** On 6×6 and 8×8 grids epsilon decays to 0.01 over the first half of training. On 10×10 grids it decays more slowly, over 80% of training, and stays at 0.1.
 
 2. **FullyObsWrapper:** MiniGrid's default 7×7 partial view makes it a POMDP. Since our DQN has no memory (no LSTM/attention), it cannot solve POMDPs. Full observability converts it to a standard MDP.
 
@@ -259,7 +258,7 @@ results/MiniGrid-Empty-8x8-v0__dqn_baseline__1__1718300000/
 
 6. **DQN vs DDQN:** The entry-point script chooses the TD target: `dqn_vanilla.py` uses standard DQN (`max_a Q_target`), the `ddqn_*.py` scripts use Double DQN (online selects, target evaluates). This allows direct comparison of Q-value overestimation.
 
-7. **Dynamic replay buffer:** Buffer size defaults to 10% of total timesteps (CleanRL standard), scaling automatically with training duration.
+7. **Fixed replay buffer:** The buffer holds 30,000 transitions for every grid size.
 
 ---
 

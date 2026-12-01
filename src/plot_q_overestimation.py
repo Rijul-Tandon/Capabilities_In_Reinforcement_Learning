@@ -2,7 +2,6 @@
 both agents as heat maps (one figure per task stage) and a bar chart of the mean maximum Q-value."""
 
 import argparse
-import json
 import warnings
 from pathlib import Path
 
@@ -12,7 +11,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 
-from dqn_common import QNetwork, action_names, make_env
+from dqn_common import HIDDEN_SIZE, QNetwork, action_names, make_env
 
 DEFAULT_ENV_IDS = ["MiniGrid-Empty-Random-6x6-v0", "MiniGrid-DoorKey-6x6-v0"]      # used when --env-id is not given
 # Tried in this order when the requested --compare pair has no seed with a trained model for both agents
@@ -50,16 +49,6 @@ def find_models_by_seed(results_dir, env_id, exp_name):
         # the folders are read in sorted (= time) order, so the newest run of a seed replaces the older ones
         models[seed] = run_dir / "q_net.pt"
     return models
-
-
-def epsilon_schedule_suffix(model_path):
-    """' (<epsilon schedule>)' of the run that produced this model, for the panel titles; '' when it is not recorded."""
-    config_path = model_path.parent / "config.json"
-    if not config_path.exists():
-        return ""
-    with open(config_path, "r", encoding="utf-8") as config_file:
-        epsilon_schedule = json.load(config_file).get("epsilon_schedule", "")
-    return f" ({epsilon_schedule})" if epsilon_schedule else ""
 
 
 def wrapped_observation(env):
@@ -335,7 +324,6 @@ def main():
     parser.add_argument("--label-a", type=str, default=None)
     parser.add_argument("--label-b", type=str, default=None)
     parser.add_argument("--action-set", choices=["task", "full"], default="task")      # must match the trained agents
-    parser.add_argument("--hidden-size", type=int, default=256)                         # must match the trained agents
     args = parser.parse_args()
 
     exp_a, exp_b = args.compare
@@ -392,14 +380,12 @@ def main():
             num_actions = env.action_space.n
             action_labels = action_names(env_id, args.action_set, num_actions)
 
-            q_net_a = QNetwork(observation_dim, num_actions, args.hidden_size).to(device)
+            q_net_a = QNetwork(observation_dim, num_actions, HIDDEN_SIZE).to(device)
             q_net_a.load_state_dict(torch.load(models_a[seed], map_location=device, weights_only=True))
             q_net_a.eval()
-            q_net_b = QNetwork(observation_dim, num_actions, args.hidden_size).to(device)
+            q_net_b = QNetwork(observation_dim, num_actions, HIDDEN_SIZE).to(device)
             q_net_b.load_state_dict(torch.load(models_b[seed], map_location=device, weights_only=True))
             q_net_b.eval()
-            seed_label_a = f"{heatmap_label_a}{epsilon_schedule_suffix(models_a[seed])}"
-            seed_label_b = f"{heatmap_label_b}{epsilon_schedule_suffix(models_b[seed])}"
 
             for stage, stage_name in stages:
                 print(f"    Computing {label_a} Q-values for {stage_name or 'Stage 1'} …")
@@ -415,10 +401,10 @@ def main():
                 mean_max_q_b.append(stage_mean_b)
 
                 print(f"    Generating the directional heatmaps ({stage_name}) …")
-                plot_stage_heatmaps(env_id, seed, stage_name, [(seed_label_a, q_values_a), (seed_label_b, q_values_b)],
+                plot_stage_heatmaps(env_id, seed, stage_name, [(heatmap_label_a, q_values_a), (heatmap_label_b, q_values_b)],
                                     wall_mask, annotations, action_labels, args.plots_dir)
-                print(f"    {seed_label_a} avg max Q : {stage_mean_a:.4f}")
-                print(f"    {seed_label_b} avg max Q : {stage_mean_b:.4f}")
+                print(f"    {heatmap_label_a} avg max Q : {stage_mean_a:.4f}")
+                print(f"    {heatmap_label_b} avg max Q : {stage_mean_b:.4f}")
                 print(f"    Difference                : {stage_mean_a - stage_mean_b:+.4f}")
             env.close()
 

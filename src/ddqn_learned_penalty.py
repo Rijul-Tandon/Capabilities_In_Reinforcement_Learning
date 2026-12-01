@@ -1,5 +1,5 @@
-"""Double DQN on MiniGrid with a learned penalty: a one-layer head scores every transition s -> s', and
---penalty-scale times that score is subtracted from the reward.  The head is explained in learned_penalty.py."""
+"""Double DQN on MiniGrid with a learned penalty: a table holds one learned score for every transition s -> s' the
+agent has made, and PENALTY (dqn_common.py) times that score is added to the reward.  See learned_penalty.py."""
 
 from dqn_common import parse_args, train
 

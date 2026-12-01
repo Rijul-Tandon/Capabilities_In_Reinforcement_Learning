@@ -1,7 +1,6 @@
 """Random-action baseline on MiniGrid: the floor of performance.  It writes episodes.csv in the format of the DQN
 agents; the epsilon column holds the value a DQN agent would have had at that step and is otherwise unused."""
 
-import argparse
 import csv
 import json
 import time
@@ -10,30 +9,12 @@ from pathlib import Path
 import numpy as np
 from tqdm import tqdm
 
-from dqn_common import make_env
-
-
-def parse_args():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--exp-name", type=str, default="random_agent")
-    parser.add_argument("--env-id", type=str, default="MiniGrid-Empty-8x8-v0")
-    parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--total-timesteps", type=int, default=200000)
-    parser.add_argument("--results-dir", type=str, default="results")
-    parser.add_argument("--fixed-layout", action="store_true")   # reset with the same seed every episode, so the map never changes
-    parser.add_argument("--max-steps", type=int, default=-1)     # step limit of an episode; -1 keeps MiniGrid's own limit
-    parser.add_argument("--action-set", choices=["task", "full"], default="task")
-    # Only for the epsilon column of episodes.csv
-    parser.add_argument("--epsilon-schedule", choices=["linear", "polynomial", "hardcoded", "cosine", "exponential", "cyclic"],
-                        default="polynomial")
-    parser.add_argument("--start-e", dest="start_epsilon", type=float, default=1.0)
-    parser.add_argument("--end-e", dest="end_epsilon", type=float, default=0.1)
-    parser.add_argument("--exploration-fraction", type=float, default=0.50)
-    return parser.parse_args()
+from dqn_common import START_EPSILON, make_env, parse_args
 
 
 if __name__ == "__main__":
-    args = parse_args()
+    # the same arguments and grid-size settings as the DQN agents (--load-model is not used here)
+    args = parse_args(default_exp_name="random_agent")
     np.random.seed(args.seed)
 
     run_name = f"{args.env_id}__{args.exp_name}__{args.seed}__{int(time.time())}"
@@ -59,12 +40,8 @@ if __name__ == "__main__":
     episode_length = 0
     decay_steps = args.exploration_fraction * args.total_timesteps
     for global_step in tqdm(range(args.total_timesteps), desc=args.exp_name):
-        # epsilon of a DQN agent at this step: linear if requested, otherwise the polynomial decay
-        if args.epsilon_schedule == "linear":
-            logged_epsilon = max((args.end_epsilon - args.start_epsilon) / decay_steps * global_step + args.start_epsilon, args.end_epsilon)
-        else:
-            progress = min(global_step / decay_steps, 1.0)
-            logged_epsilon = args.end_epsilon + (args.start_epsilon - args.end_epsilon) * (1.0 - progress) ** 3.0
+        # epsilon of a DQN agent at this step (linear decay from START_EPSILON to args.end_epsilon, as in dqn_common.train)
+        logged_epsilon = max((args.end_epsilon - START_EPSILON) / decay_steps * global_step + START_EPSILON, args.end_epsilon)
 
         action = env.action_space.sample()
 

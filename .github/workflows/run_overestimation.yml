@@ -51,7 +51,7 @@ jobs:
     strategy:
       fail-fast: false  # If one run fails, keep running the others
       matrix:
-        env_id: [MiniGrid-Empty-6x6-v0, MiniGrid-DoorKey-6x6-v0]
+        env_id: [MiniGrid-Empty-Random-6x6-v0, MiniGrid-DoorKey-6x6-v0]
         agent: [ddqn_baseline, ddqn_reward_shaping]
         seed: ${{ fromJSON(needs.seeds.outputs.list) }}
 
@@ -73,58 +73,13 @@ jobs:
           GRID_SIZE="${{ github.event.inputs.grid_size || '6x6' }}"
           ENV_ID=$(echo "${{ matrix.env_id }}" | sed "s/6x6/$GRID_SIZE/")
 
-          if [ "$GRID_SIZE" = "10x10" ]; then
-            TIMESTEPS=1000000
-            EXPLORE_FRAC=0.80
-            END_E=0.1
-          elif [ "$GRID_SIZE" = "8x8" ]; then
-            TIMESTEPS=500000
-            EXPLORE_FRAC=0.50
-            END_E=0.1
-          else
-            TIMESTEPS=200000
-            EXPLORE_FRAC=0.50
-            END_E=0.1
-          fi
-
-          # Determine specific decay schedule based on seed and agent
-          DECAY="linear"
-          SEED="${{ matrix.seed }}"
-          AGENT="${{ matrix.agent }}"
-
-          if [ "$SEED" = "1" ]; then
-            DECAY="linear"
-          elif [ "$SEED" = "2" ]; then
-            if [ "$AGENT" = "ddqn_baseline" ]; then
-              DECAY="linear"
-            else
-              DECAY="exponential"
-            fi
-          elif [ "$SEED" = "3" ]; then
-            if [ "$AGENT" = "ddqn_baseline" ]; then
-              DECAY="polynomial"
-            else
-              DECAY="exponential"
-            fi
-          else
-            if [ "$AGENT" = "ddqn_baseline" ]; then
-              DECAY="linear"
-            else
-              DECAY="polynomial"
-            fi
-          fi
-
           MAX_STEPS="${{ github.event.inputs.max_steps || '-1' }}"
           
+          # Training length and exploration settings follow from the grid size inside src/dqn_common.py (parse_args).
           python src/${{ matrix.agent }}.py \
             --env-id $ENV_ID \
-            --total-timesteps $TIMESTEPS \
             --seed ${{ matrix.seed }} \
             --max-steps $MAX_STEPS \
-            --exploration-fraction $EXPLORE_FRAC \
-            --epsilon-schedule $DECAY \
-            --end-e $END_E \
-            --exploration-strategy epsilon_greedy \
             --exp-name ${{ matrix.agent }} \
             --fixed-layout
           
@@ -164,28 +119,24 @@ jobs:
           
       - name: Generate Q-Overestimation Plots
         run: |
-          python src/plot_q_overestimation.py \
-            --compare ddqn_baseline ddqn_reward_shaping \
-            --label-a "Baseline DDQN" \
-            --label-b "Shaped DDQN"
+          TIMESTAMP=$(date +'%Y%m%d_%H%M%S')
+          GRID_SIZE="${{ github.event.inputs.grid_size || '6x6' }}"
+          for env in "MiniGrid-Empty-Random-${GRID_SIZE}-v0" "MiniGrid-DoorKey-${GRID_SIZE}-v0"; do
+            # one folder per environment: the script writes the same summary file name for every environment
+            python src/plot_q_overestimation.py --env-id $env \
+              --plots-dir "plots/overestimation_${GRID_SIZE}_${TIMESTAMP}/${env}" \
+              --compare ddqn_baseline ddqn_reward_shaping \
+              --label-a "Baseline DDQN" \
+              --label-b "Shaped DDQN"
+          done
 
       - name: Commit and Push Plots
         run: |
-          # Create timestamped plots directory inside plots/
-          TIMESTAMP=$(date +'%Y%m%d_%H%M%S')
-          DIR_NAME="plots/overestimation_$TIMESTAMP"
-          mkdir -p $DIR_NAME
-          
-          # Move all generated comparison folders into the new directory
-          mv plots/*_vs_*/ $DIR_NAME/ 2>/dev/null || true
-          mv plots/*.png $DIR_NAME/ 2>/dev/null || true
-          
-          # Configure git
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          
+
           # Add plots, commit, pull rebase to resolve concurrent pushes, and push
-          git add $DIR_NAME/
-          git commit -m "Auto-generated Baseline vs Shaped overestimation plots ($TIMESTAMP)" || echo "No changes to commit"
+          git add plots/
+          git commit -m "Auto-generated Baseline vs Shaped overestimation plots" || echo "No changes to commit"
           git pull --rebase origin main
           git push origin main
