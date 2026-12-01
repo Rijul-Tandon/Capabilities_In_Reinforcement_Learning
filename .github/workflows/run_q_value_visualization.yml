@@ -1,0 +1,142 @@
+name: Visualizing Q Values
+
+on:
+  workflow_dispatch:  # Trigger manually from GitHub UI or `gh workflow run`
+    inputs:
+      grid_size:
+        description: 'Environment grid size'
+        required: false
+        default: '6x6'
+        type: choice
+        options:
+          - 6x6
+          - 8x8
+          - 10x10
+      num_seeds:
+        description: 'Number of seeds to run (1 to 5); exactly this many jobs per agent and environment are created'
+        required: false
+        default: '3'
+      max_steps:
+        description: 'Max steps per episode (-1 = env default)'
+        required: false
+        default: '-1'
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  seeds:
+    # Turns the num_seeds input into the seed list [1, ..., N] so that only the requested seeds become jobs.
+    name: Resolve seed list
+    runs-on: ubuntu-latest
+    outputs:
+      list: ${{ steps.resolve.outputs.list }}
+    steps:
+      - id: resolve
+        run: |
+          N="${{ github.event.inputs.num_seeds || '3' }}"
+          if ! [ "$N" -ge 1 ] 2>/dev/null; then
+            echo "num_seeds must be a positive integer, got '$N'"
+            exit 1
+          fi
+          if [ "$N" -gt 5 ]; then N=5; fi
+          LIST="[$(seq -s, 1 "$N")]"
+          echo "list=$LIST" >> "$GITHUB_OUTPUT"
+          echo "Seeds to run: $LIST"
+
+  train:
+    name: Train (${{ matrix.agent }}, ${{ matrix.env_id }}, seed ${{ matrix.seed }})
+    needs: seeds
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false  # If one run fails, keep running the others
+      matrix:
+        env_id: [MiniGrid-Empty-Random-6x6-v0, MiniGrid-DoorKey-6x6-v0]
+        agent: [ddqn_baseline, ddqn_reward_shaping]
+        seed: ${{ fromJSON(needs.seeds.outputs.list) }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+      
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+          
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+        
+      - name: Run Agent
+        run: |
+          GRID_SIZE="${{ github.event.inputs.grid_size || '6x6' }}"
+          ENV_ID=$(echo "${{ matrix.env_id }}" | sed "s/6x6/$GRID_SIZE/")
+
+          MAX_STEPS="${{ github.event.inputs.max_steps || '-1' }}"
+          
+          # Training length and exploration settings follow from the grid size inside src/dqn_common.py (parse_args).
+          python src/${{ matrix.agent }}.py \
+            --env-id $ENV_ID \
+            --seed ${{ matrix.seed }} \
+            --max-steps $MAX_STEPS \
+            --exp-name ${{ matrix.agent }} \
+            --fixed-layout
+          
+      - name: Upload Run Results
+        uses: actions/upload-artifact@v4
+        with:
+          name: q_values_${{ matrix.agent }}_${{ matrix.env_id }}_seed${{ matrix.seed }}
+          path: results/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  plot:
+    name: Generate Q-Value Plots & Push
+    needs: train  # Wait for all matrix training jobs to finish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # Needed to push commits back to the repo
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+      
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+          
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+        
+      - name: Download all results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: q_values_*
+          path: results/
+          merge-multiple: true
+          
+      - name: Generate Q-Value Plots
+        run: |
+          TIMESTAMP=$(date +'%Y%m%d_%H%M%S')
+          GRID_SIZE="${{ github.event.inputs.grid_size || '6x6' }}"
+          for env in "MiniGrid-Empty-Random-${GRID_SIZE}-v0" "MiniGrid-DoorKey-${GRID_SIZE}-v0"; do
+            # one folder per environment: the script writes the same summary file name for every environment
+            python src/plot_q_values.py --env-id $env \
+              --plots-dir "plots/visualizing_q_values_${GRID_SIZE}_${TIMESTAMP}/${env}" \
+              --compare ddqn_baseline ddqn_reward_shaping \
+              --label-a "Baseline DDQN" \
+              --label-b "Shaped DDQN"
+          done
+
+      - name: Commit and Push Plots
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+
+          # Add plots, commit, pull rebase to resolve concurrent pushes, and push
+          git add plots/
+          git commit -m "Auto-generated Baseline vs Shaped Q-value plots" || echo "No changes to commit"
+          git pull --rebase origin main
+          git push origin main

@@ -30,8 +30,10 @@ DISTINCT_COLORS = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c56
 LINE_STYLES = ["-", "--", ":", "-."]
 
 # metric -> (plot title, y-axis label, y-axis limits, ending of the output file name)
+# episodic_return is the original environment reward; shaped_episodic_return adds the penalty the agent learns from.
 METRICS = {
-    "episodic_return": ("Episodic Return", "Episodic Return", None, "episodic_return"),
+    "episodic_return": ("Episodic Return (original reward)", "Episodic Return", None, "episodic_return"),
+    "shaped_episodic_return": ("Shaped Episodic Return (original reward + penalty)", "Shaped Episodic Return", None, "shaped_return"),
     "goal_reached":    ("Goal Reach Rate", "Goal Success Rate", (-0.05, 1.05), "goal_reach"),
     "td_loss":         ("TD Loss", "TD Loss", None, "td_loss"),
 }
@@ -62,9 +64,11 @@ def load_runs(results_dir, env_id, exp_name_contains):
             seed = 1
 
         # A run: its seed and total_timesteps, and the logged columns as lists.
-        # episode_steps, episodic_return, goal_reached come from episodes.csv; metric_steps, td_loss from metrics.csv.
+        # episode_steps, episodic_return, shaped_episodic_return, goal_reached come from episodes.csv;
+        # metric_steps, td_loss from metrics.csv.
         run = {"seed": seed, "total_timesteps": config.get("total_timesteps", 200000),
-               "episode_steps": [], "episodic_return": [], "goal_reached": [], "metric_steps": [], "td_loss": []}
+               "episode_steps": [], "episodic_return": [], "shaped_episodic_return": [], "goal_reached": [],
+               "metric_steps": [], "td_loss": []}
 
         with open(run_dir / "episodes.csv", "r", encoding="utf-8") as episode_file:
             for row in csv.DictReader(episode_file):
@@ -79,6 +83,8 @@ def load_runs(results_dir, env_id, exp_name_contains):
                 run["episode_steps"].append(step)
                 run["episodic_return"].append(episodic_return)
                 run["goal_reached"].append(goal_reached)
+                if row.get("shaped_episodic_return"):       # logs written before this column existed do not have it
+                    run["shaped_episodic_return"].append(float(row["shaped_episodic_return"]))
         if not run["episode_steps"]:
             continue
 
@@ -169,6 +175,8 @@ def plot_metric(runs_by_exp, env_id, output_path, rolling_window, metric, title_
     title, y_label, y_limits, _ = METRICS[metric]
     if mean_over_seeds:
         title = f"Mean {title}"
+    if metric != "td_loss" and not any(run[metric] for runs in runs_by_exp.values() for run in runs):
+        return      # no run has logged this metric
     fig, ax = plt.subplots(figsize=(6.5, 4.2), dpi=300)
     total_timesteps = 200000        # right end of the x-axis; replaced by the value of the runs that are drawn
 
@@ -208,6 +216,8 @@ def plot_metric(runs_by_exp, env_id, output_path, rolling_window, metric, title_
                     values = rolling(run["td_loss"], rolling_window, np.mean)
                     has_loss = ~np.isnan(values)        # the loss is NaN until the first gradient step
                     steps, values = steps[has_loss], values[has_loss]
+                elif not run[metric]:
+                    continue
                 else:
                     steps = np.array(run["episode_steps"])
                     values = rolling(run[metric], rolling_window, np.mean)
@@ -237,7 +247,7 @@ def plot_metric(runs_by_exp, env_id, output_path, rolling_window, metric, title_
     ax.set_xlim(0, total_timesteps)
     if y_limits:
         ax.set_ylim(y_limits)
-    ax.set_title(f"{env_id} — {title}{title_suffix}", fontsize=11, fontweight="bold", pad=10)
+    ax.set_title(f"{env_id}\n{title}{title_suffix}", fontsize=11, fontweight="bold", pad=10)
     ax.set_xlabel("Training Steps", fontsize=9.5, fontweight="medium")
     ax.set_ylabel(y_label, fontsize=9.5, fontweight="medium")
     ax.grid(True, linestyle="--", alpha=0.35, color="#cccccc")
@@ -248,9 +258,9 @@ def plot_metric(runs_by_exp, env_id, output_path, rolling_window, metric, title_
     print(f"Saved {'mean ' if mean_over_seeds else ''}publication plot → {output_path}")
 
 
-def plot_all_metrics(runs_by_exp, env_id, output_prefix, rolling_window, title_suffix, mean_over_seeds):
-    """The figures of the three metrics: <output_prefix>_episodic_return.png, _goal_reach.png and _td_loss.png."""
-    for metric in METRICS:
+def plot_all_metrics(runs_by_exp, env_id, output_prefix, rolling_window, title_suffix, mean_over_seeds, metrics):
+    """One figure per metric in `metrics`: <output_prefix>_episodic_return.png, _shaped_return.png, _goal_reach.png, _td_loss.png."""
+    for metric in metrics:
         file_ending = METRICS[metric][3]
         plot_metric(runs_by_exp, env_id, Path(f"{output_prefix}_{file_ending}.png"), rolling_window, metric, title_suffix, mean_over_seeds)
 
@@ -278,6 +288,8 @@ def main():
     parser.add_argument("--results-dir", type=str, default="results")
     parser.add_argument("--plots-dir", type=str, default="plots/reward_comparison")
     parser.add_argument("--rolling-window", type=int, default=20)
+    parser.add_argument("--metrics", nargs="+", choices=list(METRICS), default=list(METRICS),
+                        help="Which figures to draw; 'episodic_return' alone gives only the original-reward curves.")
     parser.add_argument("--exp-name-contains", action="append", default=[],
                         help="Only plot runs whose experiment name contains this value. May be repeated.")
     parser.add_argument("--combine-all-runs", action="store_true",
@@ -318,7 +330,7 @@ def main():
 
     if args.combine_all_runs:
         plot_all_metrics(runs_by_exp, args.env_id, f"{file_prefix}_combined_comparison", args.rolling_window,
-                         " | Combined Transfer Comparison", mean_over_seeds=False)
+                         " | Combined Transfer Comparison", mean_over_seeds=False, metrics=args.metrics)
         return
 
     if args.decay_comparison or any("_decay_" in exp_name for exp_name in runs_by_exp):
@@ -333,28 +345,28 @@ def main():
             best_of_both = {}
             if seed_baseline_runs:
                 plot_all_metrics(seed_baseline_runs, args.env_id, f"{file_prefix}_decay_comparison_baseline_seed{seed}",
-                                 args.rolling_window, f" | Baseline DDQN (Seed {seed})", mean_over_seeds=False)
+                                 args.rolling_window, f" | Baseline DDQN (Seed {seed})", mean_over_seeds=False, metrics=args.metrics)
                 best_baseline = best_experiment(seed_baseline_runs)
                 if best_baseline is not None:
                     best_of_both[best_baseline] = seed_baseline_runs[best_baseline]
             if seed_shaped_runs:
                 plot_all_metrics(seed_shaped_runs, args.env_id, f"{file_prefix}_decay_comparison_reward_shaping_seed{seed}",
-                                 args.rolling_window, f" | Reward Shaped DDQN (Seed {seed})", mean_over_seeds=False)
+                                 args.rolling_window, f" | Reward Shaped DDQN (Seed {seed})", mean_over_seeds=False, metrics=args.metrics)
                 best_shaped = best_experiment(seed_shaped_runs)
                 if best_shaped is not None:
                     best_of_both[best_shaped] = seed_shaped_runs[best_shaped]
             if best_of_both:
                 plot_all_metrics(best_of_both, args.env_id, f"{file_prefix}_decay_comparison_best_of_both_seed{seed}",
-                                 args.rolling_window, f" | Best Baseline vs Best Shaped (Seed {seed})", mean_over_seeds=False)
+                                 args.rolling_window, f" | Best Baseline vs Best Shaped (Seed {seed})", mean_over_seeds=False, metrics=args.metrics)
         return
 
     print(f"Found DQN seeds: {seeds} for {args.env_id}")
     for seed in seeds:
         plot_all_metrics(select_seed(runs_by_exp, seed), args.env_id, f"{file_prefix}_comparison_seed{seed}",
-                         args.rolling_window, f" | Seed {seed}", mean_over_seeds=False)
+                         args.rolling_window, f" | Seed {seed}", mean_over_seeds=False, metrics=args.metrics)
     print(f"Generating mean aggregated comparison plots across all {len(seeds)} seeds for {args.env_id} ...")
     plot_all_metrics(runs_by_exp, args.env_id, f"{file_prefix}_mean", args.rolling_window,
-                     f" | Mean Across {len(seeds)} Seeds", mean_over_seeds=True)
+                     f" | Mean Across {len(seeds)} Seeds", mean_over_seeds=True, metrics=args.metrics)
 
 
 if __name__ == "__main__":

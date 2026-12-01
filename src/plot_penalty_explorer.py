@@ -1,0 +1,134 @@
+"""Writes one interactive HTML page per learned-penalty run: the grid with the learned penalty of every transition
+the agent made, a slider over the training steps, and the original and shaped episode returns over training.
+The page (penalty_explorer_template.html filled with the run's data) opens in any browser, without internet."""
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+
+from plot_learned_penalty import load_runs, read_grid_layout
+
+MAX_FRAMES = 150            # snapshots of the table kept in the page; more only make the file larger
+MAX_CURVE_POINTS = 400      # points of each return curve kept in the page
+ROLLING_EPISODES = 20       # the return curves are means over this many episodes, as in plot_comparison.py
+STAGE_NAMES = ["Before the key is picked up", "Key picked up, door closed", "Door opened"]
+
+
+def transition_type(from_state, to_state):
+    """Names a transition; each state is (x, y, direction, has_key, door_open)."""
+    from_x, from_y, from_direction, from_has_key, from_door_open = from_state
+    to_x, to_y, to_direction, to_has_key, to_door_open = to_state
+    if to_has_key and not from_has_key:
+        return "pick up key"
+    if to_door_open and not from_door_open:
+        return "open door"
+    same_cell = (from_x, from_y) == (to_x, to_y)
+    if same_cell and to_direction == from_direction:
+        return "stay"                                   # a wall bump, or an action with no effect
+    if same_cell and to_direction == (from_direction - 1) % 4:
+        return "turn left"                              # MiniGrid's "left" lowers the direction by one
+    if same_cell and to_direction == (from_direction + 1) % 4:
+        return "turn right"
+    if not same_cell and to_direction == from_direction:
+        return "forward"
+    return "other"
+
+
+def rolling_mean(values, window):
+    """Mean of the last `window` values at every position; fewer values at the start."""
+    cumulative = np.concatenate([[0.0], np.cumsum(values)])
+    ends = np.arange(1, len(values) + 1)
+    starts = np.maximum(0, ends - window)
+    return (cumulative[ends] - cumulative[starts]) / (ends - starts)
+
+
+def build_run_data(env_id, seed, run):
+    """Everything the page shows for one run, as one JSON-serialisable dict.  None if the run has no table history."""
+    history_path = run["run_dir"] / "penalty_history.npz"
+    if not history_path.exists():
+        return None
+    history = np.load(history_path)
+    config = run["config"]
+    space, walls, marks = read_grid_layout(env_id, seed, config.get("action_set", "task"))
+
+    # ---- the transitions of the table: where each starts, where it leads, and what kind it is ----
+    transitions = []
+    for state_index, next_state_index in history["transition_states"]:
+        from_state = space.decode(state_index)
+        to_state = space.decode(next_state_index)
+        from_x, from_y, from_direction, from_has_key, from_door_open = from_state
+        to_x, to_y, to_direction, to_has_key, to_door_open = to_state
+        transitions.append({
+            "x": from_x, "y": from_y, "d": from_direction,
+            "g": int(from_has_key) + int(from_door_open),       # task stage 0, 1, 2: an index into STAGE_NAMES
+            "type": transition_type(from_state, to_state),
+            "tx": to_x, "ty": to_y, "td": to_direction, "tg": int(to_has_key) + int(to_door_open),
+        })
+
+    # ---- snapshots of the table, thinned to at most MAX_FRAMES evenly spaced ones ----
+    num_snapshots = len(history["steps"])
+    frames = np.unique(np.linspace(0, num_snapshots - 1, min(MAX_FRAMES, num_snapshots)).round().astype(int))
+
+    # ---- return curves: rolling means over episodes, thinned to at most MAX_CURVE_POINTS points ----
+    episodes = run["episodes"]
+    episode_steps = np.array([float(row["global_step"]) for row in episodes])
+    original_return = rolling_mean(np.array([float(row["episodic_return"]) for row in episodes]), ROLLING_EPISODES)
+    goal_rate = rolling_mean(np.array([float(row["goal_reached"]) for row in episodes]), ROLLING_EPISODES)
+    shaped_return = None        # runs logged before the shaped return was added to episodes.csv do not have it
+    if episodes and episodes[0].get("shaped_episodic_return"):
+        shaped_return = rolling_mean(np.array([float(row["shaped_episodic_return"]) for row in episodes]), ROLLING_EPISODES)
+    points = np.unique(np.linspace(0, len(episodes) - 1, min(MAX_CURVE_POINTS, len(episodes))).round().astype(int))
+
+    return {
+        "env_id": env_id,
+        "seed": seed,
+        "penalty": config["penalty"],                           # the cap: the penalty of a transition is penalty * score
+        "total_timesteps": config["total_timesteps"],
+        "width": space.width,
+        "height": space.height,
+        "walls": [[int(x), int(y)] for x, y in np.argwhere(walls)],
+        "marks": [{"x": x, "y": y, "label": label} for (x, y), label in marks.items()],
+        "stages": STAGE_NAMES if space.with_key_door else ["All"],
+        "steps": history["steps"][frames].tolist(),
+        "transitions": transitions,
+        "scores": np.round(history["scores"][frames].astype(float), 5).tolist(),      # [frame][transition], in (0, 1)
+        "visits": history["visits"][frames].tolist(),                                 # [frame][transition], cumulative
+        "curve_steps": episode_steps[points].tolist(),
+        "original_return": np.round(original_return[points], 4).tolist(),
+        "shaped_return": None if shaped_return is None else np.round(shaped_return[points], 4).tolist(),
+        "goal_rate": np.round(goal_rate[points], 4).tolist(),
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--env-id", type=str, required=True)
+    parser.add_argument("--results-dir", type=str, default="results")
+    parser.add_argument("--plots-dir", type=str, default="plots/penalty_explorer")
+    args = parser.parse_args()
+    plots_dir = Path(args.plots_dir)
+    plots_dir.mkdir(parents=True, exist_ok=True)
+    template = (Path(__file__).parent / "penalty_explorer_template.html").read_text(encoding="utf-8")
+
+    learned_runs = load_runs(args.results_dir, args.env_id, "ddqn_learned_penalty")
+    if not learned_runs:
+        print(f"[plot_penalty_explorer] no learned-penalty runs found for {args.env_id} in {args.results_dir}")
+        return
+    for seed, run in sorted(learned_runs.items()):
+        run_data = build_run_data(args.env_id, seed, run)
+        if run_data is None:
+            print(f"[plot_penalty_explorer] {run['run_dir'].name}: no penalty_history.npz; skipped")
+            continue
+        # "</" would end the <script> block that holds the JSON, so it is written as "<\/"
+        run_json = json.dumps(run_data, separators=(",", ":")).replace("</", "<\\/")
+        page = template.replace("__RUN_DATA__", run_json).replace("__PAGE_TITLE__", f"Penalties {args.env_id} seed {seed}")
+        output_path = plots_dir / f"{args.env_id}_penalty_explorer_seed{seed}.html"
+        output_path.write_text(page, encoding="utf-8")
+        print(f"[plot_penalty_explorer] wrote {output_path} ({len(page) / 1e6:.1f} MB, {len(run_data['transitions'])} transitions, "
+              f"{len(run_data['steps'])} training steps)")
+
+
+if __name__ == "__main__":
+    main()

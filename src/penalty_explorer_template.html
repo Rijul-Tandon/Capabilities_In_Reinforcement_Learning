@@ -1,0 +1,683 @@
+<!doctype html>
+<!-- Template of the interactive penalty page.  plot_penalty_explorer.py replaces __RUN_DATA__ by the JSON of one run
+     and __PAGE_TITLE__ by its name; the resulting file needs no internet connection. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__PAGE_TITLE__</title>
+<style>
+  /* ---- colours: every colour of the page is one of these roles; the dark values replace the light ones ---- */
+  .viz-root {
+    color-scheme: light;
+    --page: #f5f5f2;  --surface: #ffffff;  --sunken: #eeede8;  --wall: #d3d2ca;  --frame: #52514e;
+    --text-primary: #0b0b0b;  --text-secondary: #52514e;  --text-muted: #898781;
+    --grid-line: #e1e0d9;  --axis: #c3c2b7;  --border: rgba(11, 11, 11, 0.10);  --shadow: 0 1px 2px rgba(11, 11, 11, 0.05);
+    --series-original: #2a78d6;  --series-shaped: #eb6834;  --series-goal: #1baf7a;  --series-selected: #6250d6;
+    /* penalty size, from 0 (first) to the cap (last): one hue, light to dark */
+    --ramp-0: #cde2fb;  --ramp-1: #9ec5f4;  --ramp-2: #6da7ec;  --ramp-3: #3987e5;  --ramp-4: #256abf;  --ramp-5: #184f95;  --ramp-6: #0d366b;
+  }
+  @media (prefers-color-scheme: dark) {
+    .viz-root {
+      color-scheme: dark;
+      --page: #0d0d0d;  --surface: #1a1a19;  --sunken: #262624;  --wall: #383835;  --frame: #898781;
+      --text-primary: #f0efec;  --text-secondary: #c3c2b7;  --text-muted: #898781;
+      --grid-line: #2c2c2a;  --axis: #44443f;  --border: rgba(255, 255, 255, 0.10);  --shadow: none;
+      --series-original: #3987e5;  --series-shaped: #d95926;  --series-goal: #199e70;  --series-selected: #9085e9;
+      /* on a dark surface a small penalty must fade into the dark, so the ramp runs dark to light */
+      --ramp-0: #0d366b;  --ramp-1: #184f95;  --ramp-2: #256abf;  --ramp-3: #3987e5;  --ramp-4: #6da7ec;  --ramp-5: #9ec5f4;  --ramp-6: #cde2fb;
+    }
+  }
+
+  body { margin: 0; background: var(--page); }
+  .viz-root { background: var(--page); color: var(--text-primary); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+              padding: 24px 24px 48px; max-width: 1280px; margin: 0 auto; }
+  h1 { font-size: 24px; font-weight: 650; letter-spacing: -0.01em; margin: 0; }
+  .meta { color: var(--text-secondary); margin: 4px 0 0; font-variant-numeric: tabular-nums; }
+  .subtitle { color: var(--text-muted); margin: 8px 0 0; max-width: 760px; }
+
+  /* ---- timeline: stays at the top of the window while the page scrolls, because it changes everything below ---- */
+  .timeline { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 14px;
+              background: var(--page); padding: 14px 0 12px; margin: 10px 0 8px; border-bottom: 1px solid var(--border); }
+  .timeline input[type="range"] { flex: 1; accent-color: var(--series-original); height: 22px; cursor: pointer; }
+  #play { background: var(--text-primary); color: var(--surface); border: 0; border-radius: 8px; padding: 7px 0; width: 84px;
+          font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+  #step-readout { font-variant-numeric: tabular-nums; min-width: 190px; text-align: right; color: var(--text-secondary); }
+  #step-readout b { color: var(--text-primary); font-size: 16px; font-weight: 650; }
+
+  /* ---- layout: the grid and its table on the left, everything plotted over training on the right ---- */
+  .panels { display: grid; grid-template-columns: minmax(340px, 580px) minmax(360px, 1fr); gap: 16px; align-items: start; }
+  @media (max-width: 900px) { .panels { grid-template-columns: 1fr; } }
+  .column { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; box-shadow: var(--shadow); }
+  .card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+  .card h2 { font-size: 14px; font-weight: 600; margin: 0; }
+  .card .note { color: var(--text-muted); font-size: 12px; margin: 2px 0 10px; }
+  .key { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 8px; }   /* the colour of a chart's line */
+  .now { font-size: 18px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }   /* value at the selected step */
+
+  /* ---- the two choices that decide which transitions the grid shows ---- */
+  .controls { display: flex; flex-wrap: wrap; gap: 10px 20px; margin: 4px 0 12px; }
+  .control { display: flex; flex-direction: column; gap: 4px; }
+  .control-label { color: var(--text-muted); font-size: 11px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; }
+  .segmented { display: inline-flex; background: var(--sunken); border-radius: 8px; padding: 3px; gap: 2px; }
+  .segmented button { background: transparent; color: var(--text-secondary); border: 0; border-radius: 6px; padding: 5px 10px;
+                      font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; }
+  .segmented button:hover { color: var(--text-primary); }
+  .segmented button[aria-pressed="true"] { background: var(--text-primary); color: var(--surface); font-weight: 600; }
+
+  /* ---- the grid; strokes keep their width in pixels however large the grid is drawn ---- */
+  #grid { width: 100%; height: auto; display: block; }
+  #grid * { vector-effect: non-scaling-stroke; }
+  .cell-free { fill: var(--surface); stroke: var(--grid-line); stroke-width: 1; }
+  .cell-wall { fill: var(--wall); stroke: var(--wall); stroke-width: 1; }
+  .room-frame { fill: none; stroke: var(--frame); stroke-width: 3; }
+  .coordinate { fill: var(--text-muted); font-variant-numeric: tabular-nums; }
+  .badge { fill: var(--sunken); }
+  .badge-letter { fill: var(--text-secondary); font-weight: 700; }
+  .glyph { cursor: pointer; }
+  .glyph-shape { stroke: var(--text-muted); stroke-width: 1; stroke-linejoin: round; }
+  .glyph-hit { fill: transparent; stroke: transparent; stroke-width: 12; }                 /* a larger area to hover and click */
+  .glyph.not-made .glyph-shape { fill: none; stroke-dasharray: 3 3; }
+  .glyph:hover .glyph-shape, .glyph.hovered .glyph-shape { stroke: var(--text-primary); stroke-width: 2.5; }
+  .glyph.selected .glyph-shape { stroke: var(--series-selected); stroke-width: 3.5; }
+
+  .legend { display: flex; flex-direction: column; gap: 8px; color: var(--text-secondary); font-size: 12px; margin-top: 14px;
+            padding-top: 12px; border-top: 1px solid var(--grid-line); }
+  .legend-row { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; }
+  .legend-row svg { vertical-align: -2px; margin-right: 4px; }
+  .legend-title { color: var(--text-muted); font-size: 11px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; width: 62px; }
+  .ramp { display: inline-flex; flex-direction: column; gap: 2px; width: 220px; }
+  #ramp-bar { height: 10px; border-radius: 3px; }
+  .ramp-ticks { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; color: var(--text-muted); font-size: 11px; }
+  .letter { display: inline-block; min-width: 16px; padding: 0 3px; border-radius: 4px; background: var(--sunken); text-align: center;
+            font-weight: 700; margin-right: 4px; }
+
+  /* ---- line charts ---- */
+  .chart svg { width: 100%; height: auto; display: block; overflow: visible; }
+  .chart .gridline { stroke: var(--grid-line); stroke-width: 1; }
+  .chart .axis-text { fill: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .chart .line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .chart .cursor { stroke: var(--text-secondary); stroke-width: 1; }
+  .chart .cursor-dot { stroke: var(--surface); stroke-width: 2; }
+  .chart .crosshair { stroke: var(--text-muted); stroke-width: 1; stroke-dasharray: 3 3; }
+  .chart .empty-text { fill: var(--text-muted); font-size: 12px; }
+  .chart .plot-area { cursor: pointer; }
+
+  /* ---- tooltip and table ---- */
+  #tooltip { position: fixed; pointer-events: none; background: var(--surface); color: var(--text-primary); border: 1px solid var(--axis);
+             border-radius: 8px; padding: 8px 11px; font-size: 12px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.16); display: none; z-index: 10; max-width: 320px; }
+  #tooltip .value { font-weight: 700; font-size: 15px; font-variant-numeric: tabular-nums; }
+  #tooltip .dim { color: var(--text-secondary); }
+  .table-scroll { max-height: 300px; overflow: auto; margin: 0 -6px; }
+  table { border-collapse: collapse; font-size: 12px; width: 100%; }
+  th { position: sticky; top: 0; background: var(--surface); color: var(--text-muted); font-weight: 600; text-align: left; padding: 5px 6px;
+       border-bottom: 1px solid var(--axis); }
+  td { padding: 5px 6px; border-bottom: 1px solid var(--grid-line); }
+  td.number, th.number { text-align: right; font-variant-numeric: tabular-nums; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover { background: var(--sunken); }
+  tbody tr.selected td:first-child { box-shadow: inset 3px 0 0 var(--series-selected); }
+  tbody tr.empty-row { cursor: default; color: var(--text-muted); }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; border: 1px solid var(--border); margin-right: 8px; vertical-align: -1px; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+  <h1>Learned penalties</h1>
+  <p class="meta" id="page-meta"></p>
+  <p class="subtitle">Each mark on the grid is one transition the agent has made, coloured by its learned penalty at the selected training
+    step. Hover a mark for its value; click a mark or a table row to follow that one penalty over the whole training.</p>
+
+  <div class="timeline">
+    <button id="play" type="button">Play</button>
+    <input id="frame-slider" type="range" min="0" value="0" step="1" aria-label="Training step">
+    <span id="step-readout"></span>
+  </div>
+
+  <div class="panels">
+    <!-- left: what the table of penalties looks like at the selected training step -->
+    <div class="column">
+      <section class="card">
+        <div class="card-head"><h2>Penalty of each transition on the grid</h2></div>
+        <p class="note" id="grid-note"></p>
+        <div class="controls">
+          <div class="control" id="stage-control"><span class="control-label">Task stage</span><span class="segmented" id="stage-buttons"></span></div>
+          <div class="control"><span class="control-label">Agent facing</span><span class="segmented" id="facing-buttons"></span></div>
+        </div>
+        <svg id="grid" role="img" aria-label="Grid with the learned penalty of every transition"></svg>
+        <div class="legend">
+          <div class="legend-row">
+            <span class="legend-title">Penalty</span>
+            <span class="ramp"><span id="ramp-bar"></span>
+              <span class="ramp-ticks"><span>0</span><span id="ramp-mid-label"></span><span id="ramp-max-label"></span></span></span>
+          </div>
+          <div class="legend-row">
+            <span class="legend-title">Marks</span>
+            <span><svg width="26" height="14"><path d="M2 5h13v-4l9 6-9 6v-4h-13z" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>move forward</span>
+            <span><svg width="14" height="14"><path d="M2 1l10 6-10 6z" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>turn (drawn on the side it turns to)</span>
+            <span><svg width="14" height="14"><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>stay in place</span>
+            <span><svg width="14" height="14"><path d="M7 1l6 6-6 6-6-6z" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>pick up key / open door</span>
+            <span><svg width="14" height="14"><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="3 2"/></svg>not made yet at this step</span>
+          </div>
+          <div class="legend-row"><span class="legend-title">Cells</span><span id="cell-legend"></span></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head"><h2>Transitions in this view, most penalised first</h2></div>
+        <p class="note">The same numbers as the marks on the grid. Click a row to select the transition.</p>
+        <div class="table-scroll"><table>
+          <thead><tr><th>Transition</th><th>From (x, y)</th><th class="number">Penalty</th><th class="number">Times made so far</th>
+            <th class="number" id="recent-header"></th></tr></thead>
+          <tbody id="table-body"></tbody>
+        </table></div>
+      </section>
+    </div>
+
+    <!-- right: everything plotted over training; the vertical line is the selected training step -->
+    <div class="column">
+      <section class="card chart">
+        <div class="card-head"><h2><span class="key" style="background: var(--series-original)"></span>Episode return, original reward</h2><span class="now" id="now-original"></span></div>
+        <p class="note">The environment reward only, mean of the last 20 episodes</p>
+        <div id="chart-original"></div>
+      </section>
+      <section class="card chart">
+        <div class="card-head"><h2><span class="key" style="background: var(--series-shaped)"></span>Episode return, shaped reward</h2><span class="now" id="now-shaped"></span></div>
+        <p class="note">Original reward + learned penalty (what the agent is trained on), mean of the last 20 episodes</p>
+        <div id="chart-shaped"></div>
+      </section>
+      <section class="card chart">
+        <div class="card-head"><h2><span class="key" style="background: var(--series-goal)"></span>Goal reached</h2><span class="now" id="now-goal"></span></div>
+        <p class="note">% of the last 20 episodes</p>
+        <div id="chart-goal"></div>
+      </section>
+      <section class="card chart">
+        <div class="card-head"><h2><span class="key" style="background: var(--series-selected)"></span><span id="selected-title">Penalty of the selected transition</span></h2><span class="now" id="now-selected"></span></div>
+        <p class="note" id="selected-note">Click a mark on the grid, or a row of the table, to select a transition.</p>
+        <div id="chart-selected"></div>
+      </section>
+    </div>
+  </div>
+</div>
+<div id="tooltip"></div>
+
+<script id="run-data" type="application/json">__RUN_DATA__</script>
+<script>
+"use strict";
+// ============================================================================
+// DATA  (written by plot_penalty_explorer.py)
+// ============================================================================
+// run.transitions[i] = {x, y, d, g, type, tx, ty, td, tg}: from cell (x, y) facing direction d in task stage g, to (tx, ty, td, tg)
+// run.scores[frame][i] = sigmoid(logit) of transition i at snapshot `frame`;  run.visits[frame][i] = times made up to then
+const run = JSON.parse(document.getElementById("run-data").textContent);
+const DIRECTION_NAMES = ["East", "South", "West", "North"];       // MiniGrid directions 0..3
+const DIRECTION_ARROWS = ["→", "↓", "←", "↑"];
+const DIRECTION_VECTORS = [[1, 0], [0, 1], [-1, 0], [0, -1]];     // (dx, dy) of one step; y grows downwards
+const MARK_NAMES = { S: "start", G: "goal", K: "key", D: "door" };
+const CELL = 100;                                                 // size of one grid cell in SVG units
+const RECENT_FRAMES = 10;                                         // "made recently" = within the last 10 snapshots before the selected step
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+// what the page currently shows
+const view = { frame: run.steps.length - 1, stage: 0, facing: 0, selected: null, playing: false };
+
+function svgElement(name, attributes) {
+  const element = document.createElementNS(SVG_NS, name);
+  for (const key in attributes) element.setAttribute(key, attributes[key]);
+  return element;
+}
+function formatStep(step) { return Math.round(step).toLocaleString("en-US"); }
+function formatCompact(step) {       // 50000 -> "50k", 1000000 -> "1M"
+  if (step >= 1e6) return parseFloat((step / 1e6).toFixed(2)) + "M";
+  if (step >= 1000) return parseFloat((step / 1000).toFixed(1)) + "k";
+  return String(Math.round(step));
+}
+function penaltyOf(transitionIndex, frame) { return run.penalty * run.scores[frame][transitionIndex]; }      // run.penalty is negative
+
+// How often a transition was made in the RECENT_FRAMES snapshots before the selected step, and how many steps those cover.
+function recentVisits(transitionIndex) {
+  const before = view.frame - RECENT_FRAMES;
+  return run.visits[view.frame][transitionIndex] - (before >= 0 ? run.visits[before][transitionIndex] : 0);
+}
+function recentSteps() {
+  const before = view.frame - RECENT_FRAMES;
+  return run.steps[view.frame] - (before >= 0 ? run.steps[before] : 0);
+}
+
+// ============================================================================
+// COLOUR OF A PENALTY  (one fixed scale: 0 is the lightest colour, the cap run.penalty the darkest)
+// ============================================================================
+let rampColours = [];
+function readRampColours() {
+  const style = getComputedStyle(document.querySelector(".viz-root"));
+  rampColours = [];
+  for (let i = 0; i <= 6; i++) {
+    const hex = style.getPropertyValue("--ramp-" + i).trim();
+    rampColours.push([parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)]);
+  }
+  document.getElementById("ramp-bar").style.background =
+    "linear-gradient(to right, " + rampColours.map(c => `rgb(${c[0]},${c[1]},${c[2]})`).join(", ") + ")";
+}
+// score in 0..1 (the penalty is run.penalty * score) -> colour
+function colourOfScore(score) {
+  const position = Math.min(1, Math.max(0, score)) * 6;       // 0..6 along the 7 ramp colours
+  const lower = Math.min(5, Math.floor(position));
+  const weight = position - lower;
+  const a = rampColours[lower], b = rampColours[lower + 1];
+  return `rgb(${Math.round(a[0] + (b[0] - a[0]) * weight)},${Math.round(a[1] + (b[1] - a[1]) * weight)},${Math.round(a[2] + (b[2] - a[2]) * weight)})`;
+}
+
+// ============================================================================
+// THE GRID
+// ============================================================================
+// MiniGrid surrounds the room with one ring of wall cells.  When it does, the ring is drawn as a frame, not as cells,
+// which leaves more room for the cells the agent can stand on.
+const borderCellCount = 2 * run.width + 2 * run.height - 4;
+const wallsOnBorder = run.walls.filter(([x, y]) => x === 0 || y === 0 || x === run.width - 1 || y === run.height - 1).length;
+const RING = wallsOnBorder === borderCellCount ? 1 : 0;
+const roomLeft = RING * CELL, roomTop = RING * CELL;
+const roomWidth = (run.width - 2 * RING) * CELL, roomHeight = (run.height - 2 * RING) * CELL;
+const PX = roomWidth / 500;          // about one screen pixel in SVG units, so that text has the same size on every grid size
+const AXIS_MARGIN = 34 * PX;         // room for the x and y coordinates above and left of the cells
+
+const gridSvg = document.getElementById("grid");
+gridSvg.setAttribute("viewBox", `${roomLeft - AXIS_MARGIN} ${roomTop - AXIS_MARGIN} ${roomWidth + AXIS_MARGIN + 3 * PX} ${roomHeight + AXIS_MARGIN + 3 * PX}`);
+const cellLayer = svgElement("g", {});
+const glyphLayer = svgElement("g", {});
+gridSvg.append(cellLayer, glyphLayer);
+let shownGlyphs = [];       // [{index, element}] for the transitions of the current stage and facing direction
+
+function drawCells() {
+  const isWall = {};
+  for (const [x, y] of run.walls) isWall[x + "," + y] = true;
+  for (let x = RING; x < run.width - RING; x++) {
+    for (let y = RING; y < run.height - RING; y++) {
+      cellLayer.append(svgElement("rect", { x: x * CELL, y: y * CELL, width: CELL, height: CELL, class: isWall[x + "," + y] ? "cell-wall" : "cell-free" }));
+    }
+  }
+  cellLayer.append(svgElement("rect", { x: roomLeft, y: roomTop, width: roomWidth, height: roomHeight, rx: 3 * PX, class: "room-frame" }));
+
+  // the x coordinate above every column and the y coordinate left of every row, as used in the tooltip and the table
+  for (let x = RING; x < run.width - RING; x++) {
+    const label = svgElement("text", { x: x * CELL + CELL / 2, y: roomTop - 8 * PX, "text-anchor": "middle", "font-size": 11 * PX, class: "coordinate" });
+    label.textContent = "x = " + x;
+    cellLayer.append(label);
+  }
+  for (let y = RING; y < run.height - RING; y++) {
+    const label = svgElement("text", { x: roomLeft - 8 * PX, y: y * CELL + CELL / 2 + 4 * PX, "text-anchor": "end", "font-size": 11 * PX, class: "coordinate" });
+    label.textContent = "y = " + y;
+    cellLayer.append(label);
+  }
+
+  // a letter in the corner of the special cells (S = start, G = goal, K = key, D = door); no mark ever reaches a corner
+  const cellLegend = document.getElementById("cell-legend");
+  for (const mark of run.marks) {
+    const left = mark.x * CELL + 4 * PX, top = mark.y * CELL + 4 * PX, size = 17 * PX;
+    cellLayer.append(svgElement("rect", { x: left, y: top, width: size, height: size, rx: 4 * PX, class: "badge" }));
+    const letter = svgElement("text", { x: left + size / 2, y: top + size / 2 + 4 * PX, "text-anchor": "middle", "font-size": 11 * PX, class: "badge-letter" });
+    letter.textContent = mark.label;
+    cellLayer.append(letter);
+
+    const entry = document.createElement("span");
+    const entryLetter = document.createElement("span");
+    entryLetter.className = "letter";
+    entryLetter.textContent = mark.label;
+    entry.append(entryLetter, (MARK_NAMES[mark.label] || mark.label) + " ");
+    entry.style.marginRight = "14px";
+    cellLegend.append(entry);
+  }
+}
+
+// The SVG path of one transition's mark, inside its starting cell.  The agent faces `d`.
+function glyphPath(transition) {
+  const centreX = transition.x * CELL + CELL / 2, centreY = transition.y * CELL + CELL / 2;
+  const point = (alongX, alongY, forwardAmount, sideAmount) =>          // a point given along a direction and across it
+    `${centreX + alongX * forwardAmount - alongY * sideAmount},${centreY + alongY * forwardAmount + alongX * sideAmount}`;
+  const [facingX, facingY] = DIRECTION_VECTORS[transition.d];
+
+  if (transition.type === "forward") {
+    // an arrow from the centre towards the cell the agent moves into
+    return "M" + [point(facingX, facingY, 17, -6), point(facingX, facingY, 31, -6), point(facingX, facingY, 31, -14), point(facingX, facingY, 47, 0),
+                  point(facingX, facingY, 31, 14), point(facingX, facingY, 31, 6), point(facingX, facingY, 17, 6)].join("L") + "Z";
+  }
+  if (transition.type === "turn left" || transition.type === "turn right") {
+    // a triangle on the side the agent turns to, pointing in its new direction
+    const [turnX, turnY] = DIRECTION_VECTORS[transition.td];
+    return "M" + [point(turnX, turnY, 24, -12), point(turnX, turnY, 43, 0), point(turnX, turnY, 24, 12)].join("L") + "Z";
+  }
+  if (transition.type === "pick up key" || transition.type === "open door") {
+    // a diamond behind the agent (the side that no other mark uses)
+    return "M" + [point(facingX, facingY, -19, 0), point(facingX, facingY, -31, 12), point(facingX, facingY, -43, 0), point(facingX, facingY, -31, -12)].join("L") + "Z";
+  }
+  return null;        // "stay" is a circle, drawn by the caller
+}
+
+// Rebuilds the marks for the current stage and facing direction (their colours are set by colourGlyphs).
+function buildGlyphs() {
+  glyphLayer.replaceChildren();
+  shownGlyphs = [];
+  run.transitions.forEach((transition, index) => {
+    if (transition.g !== view.stage || transition.d !== view.facing) return;
+    const group = svgElement("g", { class: "glyph" });
+    const path = glyphPath(transition);
+    // each mark is drawn twice: the visible shape, and an invisible wider copy that is easier to hover and click
+    for (const shapeClass of ["glyph-shape", "glyph-hit"]) {
+      if (path) {
+        group.append(svgElement("path", { d: path, class: shapeClass }));
+      } else {
+        // "stay" (and any transition of an unexpected kind): a circle in the centre of the cell
+        group.append(svgElement("circle", { cx: transition.x * CELL + CELL / 2, cy: transition.y * CELL + CELL / 2, r: 12, class: shapeClass }));
+      }
+    }
+    group.addEventListener("pointermove", event => showTransitionTooltip(event, index));
+    group.addEventListener("pointerleave", hideTooltip);
+    group.addEventListener("click", () => { view.selected = index; render(); });
+    glyphLayer.append(group);
+    shownGlyphs.push({ index, element: group });
+  });
+}
+
+function colourGlyphs() {
+  for (const { index, element } of shownGlyphs) {
+    const made = run.visits[view.frame][index] > 0;
+    element.classList.toggle("not-made", !made);
+    element.classList.toggle("selected", index === view.selected);
+    element.firstChild.style.fill = made ? colourOfScore(run.scores[view.frame][index]) : "";     // firstChild = the visible shape
+  }
+}
+
+function describeTransition(transition) {
+  return `${transition.type} from (${transition.x}, ${transition.y}) facing ${DIRECTION_NAMES[transition.d]}`;
+}
+function firstStepMade(index) {
+  for (let frame = 0; frame < run.steps.length; frame++) if (run.visits[frame][index] > 0) return run.steps[frame];
+  return null;
+}
+
+// ============================================================================
+// TOOLTIP
+// ============================================================================
+const tooltip = document.getElementById("tooltip");
+function showTooltip(event, lines) {
+  // lines: [{text, className}]; textContent keeps any text from being read as HTML
+  tooltip.replaceChildren();
+  for (const line of lines) {
+    const row = document.createElement("div");
+    row.textContent = line.text;
+    if (line.className) row.className = line.className;
+    tooltip.append(row);
+  }
+  tooltip.style.display = "block";
+  const width = tooltip.offsetWidth, height = tooltip.offsetHeight;
+  tooltip.style.left = Math.min(window.innerWidth - width - 8, event.clientX + 14) + "px";
+  tooltip.style.top = Math.max(8, event.clientY - height - 12) + "px";
+}
+function hideTooltip() { tooltip.style.display = "none"; }
+
+function showTransitionTooltip(event, index) {
+  const transition = run.transitions[index];
+  const visits = run.visits[view.frame][index];
+  const lines = [{ text: describeTransition(transition), className: "dim" }];
+  if (visits > 0) {
+    lines.push({ text: "penalty " + penaltyOf(index, view.frame).toFixed(4), className: "value" });
+    lines.push({ text: `made ${visits.toLocaleString("en-US")} times so far, ${recentVisits(index).toLocaleString("en-US")} in the last ${formatCompact(recentSteps())} steps`, className: "dim" });
+  } else {
+    lines.push({ text: "not made yet at this step", className: "value" });
+    lines.push({ text: "first made around step " + formatStep(firstStepMade(index)), className: "dim" });
+  }
+  lines.push({ text: `leads to (${transition.tx}, ${transition.ty}) facing ${DIRECTION_NAMES[transition.td]}`, className: "dim" });
+  showTooltip(event, lines);
+}
+
+// ============================================================================
+// LINE CHARTS  (all share the x-axis: training step 0 .. total_timesteps)
+// ============================================================================
+const CHART = { width: 600, height: 150, left: 44, right: 10, top: 8, bottom: 20 };
+// The three training curves.  valueElement shows the value at the selected step; domain fixes the y-axis (null = from the data).
+const RUN_CHARTS = [
+  { container: "chart-original", valueElement: "now-original", xs: run.curve_steps, ys: run.original_return,
+    colour: "--series-original", label: "original return", domain: null, format: value => value.toFixed(3) },
+  { container: "chart-shaped", valueElement: "now-shaped", xs: run.curve_steps, ys: run.shaped_return,
+    colour: "--series-shaped", label: "shaped return", domain: null, format: value => value.toFixed(3) },
+  { container: "chart-goal", valueElement: "now-goal", xs: run.curve_steps, ys: run.goal_rate.map(share => share * 100),
+    colour: "--series-goal", label: "goal reached", domain: [0, 100], format: value => value.toFixed(0) + "%" },
+];
+let runChartCursors = [];        // one function per training curve; each moves that chart's cursor to a step and returns the value there
+let selectedChartCursor = null;  // the same for the chart of the selected transition
+let selectedChartShows = null;   // the transition that chart was last drawn for
+
+// "Nice" tick values covering [low, high]
+function tickValues(low, high, count) {
+  const rawStep = (high - low) / count;
+  const magnitude = Math.pow(10, Math.floor(Math.log10(rawStep)));
+  let step = magnitude;
+  for (const multiple of [1, 2, 5, 10]) { step = multiple * magnitude; if (rawStep <= step) break; }
+  const ticks = [];
+  for (let value = Math.ceil(low / step) * step; value <= high + step * 1e-9; value += step) ticks.push(Math.abs(value) < step * 1e-9 ? 0 : value);
+  return ticks;
+}
+
+function nearestIndex(sortedValues, target) {
+  let best = 0;
+  for (let i = 1; i < sortedValues.length; i++) if (Math.abs(sortedValues[i] - target) < Math.abs(sortedValues[best] - target)) best = i;
+  return best;
+}
+
+// Draws the line series = {xs, ys, colour, label, domain, format} into `container`.
+// Returns the function that moves the chart's cursor to a training step and returns the value of the line there (null if none).
+function drawLineChart(container, series) {
+  const xs = series.xs, ys = series.ys;
+  container.replaceChildren();
+  const svg = svgElement("svg", { viewBox: `0 0 ${CHART.width} ${CHART.height}` });
+  container.append(svg);
+  const plotWidth = CHART.width - CHART.left - CHART.right, plotHeight = CHART.height - CHART.top - CHART.bottom;
+  if (!ys || ys.length === 0) {
+    const message = svgElement("text", { x: CHART.left, y: CHART.height / 2, class: "empty-text" });
+    message.textContent = "not available for this run";
+    svg.append(message);
+    return () => null;
+  }
+
+  let low = series.domain ? series.domain[0] : Math.min(...ys), high = series.domain ? series.domain[1] : Math.max(...ys);
+  if (high - low < 1e-9) { low -= 0.5; high += 0.5; }       // a flat line still gets an axis
+  const ticks = tickValues(low, high, 3);
+  low = Math.min(low, ticks[0]); high = Math.max(high, ticks[ticks.length - 1]);
+  const xOf = step => CHART.left + (step / run.total_timesteps) * plotWidth;
+  const yOf = value => CHART.top + (1 - (value - low) / (high - low)) * plotHeight;
+
+  for (const tick of ticks) {
+    svg.append(svgElement("line", { x1: CHART.left, x2: CHART.width - CHART.right, y1: yOf(tick), y2: yOf(tick), class: "gridline" }));
+    const label = svgElement("text", { x: CHART.left - 8, y: yOf(tick) + 4, "text-anchor": "end", class: "axis-text" });
+    label.textContent = Math.abs(tick) >= 100 ? tick.toFixed(0) : parseFloat(tick.toPrecision(3)).toString();
+    svg.append(label);
+  }
+  for (const fraction of [0, 0.25, 0.5, 0.75, 1]) {
+    const label = svgElement("text", { x: xOf(fraction * run.total_timesteps), y: CHART.height - 4, class: "axis-text",
+                                       "text-anchor": fraction === 0 ? "start" : fraction === 1 ? "end" : "middle" });
+    label.textContent = fraction === 0 ? "step 0" : formatCompact(fraction * run.total_timesteps);
+    svg.append(label);
+  }
+
+  const line = svgElement("path", { class: "line", d: "M" + xs.map((step, i) => `${xOf(step).toFixed(1)},${yOf(ys[i]).toFixed(1)}`).join("L") });
+  line.style.stroke = `var(${series.colour})`;
+  const cursor = svgElement("line", { y1: CHART.top, y2: CHART.top + plotHeight, class: "cursor" });       // the selected training step
+  const cursorDot = svgElement("circle", { r: 4.5, class: "cursor-dot" });                                 // the line's value at that step
+  cursorDot.style.fill = `var(${series.colour})`;
+  const crosshair = svgElement("line", { y1: CHART.top, y2: CHART.top + plotHeight, class: "crosshair", visibility: "hidden" });
+  svg.append(cursor, line, cursorDot, crosshair);
+
+  // hover: the crosshair snaps to the nearest logged step; click: the page jumps to that training step
+  const plotArea = svgElement("rect", { x: CHART.left, y: CHART.top, width: plotWidth, height: plotHeight, fill: "transparent", class: "plot-area" });
+  svg.append(plotArea);
+  const stepAtPointer = event => {
+    const box = plotArea.getBoundingClientRect();
+    return Math.min(1, Math.max(0, (event.clientX - box.left) / box.width)) * run.total_timesteps;
+  };
+  plotArea.addEventListener("pointermove", event => {
+    const index = nearestIndex(xs, stepAtPointer(event));
+    crosshair.setAttribute("x1", xOf(xs[index])); crosshair.setAttribute("x2", xOf(xs[index]));
+    crosshair.setAttribute("visibility", "visible");
+    showTooltip(event, [{ text: series.format(ys[index]), className: "value" }, { text: `${series.label} at step ${formatStep(xs[index])}`, className: "dim" }]);
+  });
+  plotArea.addEventListener("pointerleave", () => { crosshair.setAttribute("visibility", "hidden"); hideTooltip(); });
+  plotArea.addEventListener("click", event => { view.frame = nearestIndex(run.steps, stepAtPointer(event)); render(); });
+
+  return step => {
+    cursor.setAttribute("x1", xOf(step)); cursor.setAttribute("x2", xOf(step));
+    const hasValue = step >= xs[0];                 // before its first point the line has no value
+    const index = nearestIndex(xs, step);
+    cursorDot.setAttribute("visibility", hasValue ? "visible" : "hidden");
+    cursorDot.setAttribute("cx", xOf(xs[index])); cursorDot.setAttribute("cy", yOf(ys[index]));
+    return hasValue ? ys[index] : null;
+  };
+}
+
+function drawSelectedChart() {
+  if (view.selected === selectedChartShows) return;       // already drawn; only its cursor moves
+  selectedChartShows = view.selected;
+  const transition = run.transitions[view.selected];
+  document.getElementById("selected-title").textContent = "Penalty of: " + describeTransition(transition);
+  document.getElementById("selected-note").textContent =
+    (run.stages.length > 1 ? `Task stage: ${run.stages[transition.g].toLowerCase()}. ` : "")
+    + `Made ${run.visits[run.steps.length - 1][view.selected].toLocaleString("en-US")} times in the whole training.`;
+  // only the snapshots after the agent first made the transition: before that it has no penalty
+  const xs = [], ys = [];
+  for (let frame = 0; frame < run.steps.length; frame++) {
+    if (run.visits[frame][view.selected] > 0) { xs.push(run.steps[frame]); ys.push(penaltyOf(view.selected, frame)); }
+  }
+  selectedChartCursor = drawLineChart(document.getElementById("chart-selected"),
+    { xs, ys, colour: "--series-selected", label: "penalty", domain: [run.penalty, 0], format: value => value.toFixed(4) });
+}
+
+// ============================================================================
+// TABLE  (the same numbers as the grid, readable without hovering)
+// ============================================================================
+function fillTable() {
+  const body = document.getElementById("table-body");
+  body.replaceChildren();
+  document.getElementById("recent-header").textContent = `Made in the last ${formatCompact(recentSteps())} steps`;
+  for (const { element } of shownGlyphs) element.classList.remove("hovered");
+
+  const rows = shownGlyphs.filter(glyph => run.visits[view.frame][glyph.index] > 0)
+                          .sort((a, b) => run.scores[view.frame][b.index] - run.scores[view.frame][a.index]);
+  if (rows.length === 0) {
+    const row = document.createElement("tr"), cell = document.createElement("td");
+    row.className = "empty-row";
+    cell.colSpan = 5;
+    cell.textContent = "No transition of this view has been made yet at this step.";
+    row.append(cell);
+    body.append(row);
+  }
+  for (const { index, element } of rows) {
+    const transition = run.transitions[index];
+    const row = document.createElement("tr");
+    row.classList.toggle("selected", index === view.selected);
+    const cells = [transition.type, `(${transition.x}, ${transition.y})`, penaltyOf(index, view.frame).toFixed(4),
+                   run.visits[view.frame][index].toLocaleString("en-US"), recentVisits(index).toLocaleString("en-US")];
+    cells.forEach((text, column) => {
+      const cell = document.createElement("td");
+      cell.textContent = text;
+      if (column >= 2) cell.className = "number";
+      row.append(cell);
+    });
+    const swatch = document.createElement("span");        // the colour this transition has on the grid
+    swatch.className = "swatch";
+    swatch.style.background = colourOfScore(run.scores[view.frame][index]);
+    row.firstChild.prepend(swatch);
+    // hovering a row outlines its mark on the grid; clicking selects it
+    row.addEventListener("pointerenter", () => element.classList.add("hovered"));
+    row.addEventListener("pointerleave", () => element.classList.remove("hovered"));
+    row.addEventListener("click", () => { view.selected = index; render(); });
+    body.append(row);
+  }
+}
+
+// ============================================================================
+// CONTROLS AND RENDERING
+// ============================================================================
+// A row of buttons of which exactly one is pressed; onChoose receives the chosen value.
+function buildButtons(containerId, labels, values, currentValue, onChoose) {
+  const container = document.getElementById(containerId);
+  labels.forEach((label, i) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.setAttribute("aria-pressed", values[i] === currentValue);
+    button.addEventListener("click", () => {
+      for (const other of container.children) other.setAttribute("aria-pressed", other === button);
+      onChoose(values[i]);
+    });
+    container.append(button);
+  });
+}
+
+// Redraws everything that depends on the selected training step, stage, direction or transition.
+function render() {
+  const step = run.steps[view.frame];
+  document.getElementById("frame-slider").value = view.frame;
+  const readout = document.getElementById("step-readout"), stepText = document.createElement("b");
+  stepText.textContent = formatStep(step);
+  readout.replaceChildren("step ", stepText, " of " + formatStep(run.total_timesteps));
+
+  const madeSoFar = run.visits[view.frame].filter(visits => visits > 0).length;
+  const madeInView = shownGlyphs.filter(glyph => run.visits[view.frame][glyph.index] > 0).length;
+  document.getElementById("grid-note").textContent =
+    `${madeSoFar} of the run's ${run.transitions.length} transitions have been made by step ${formatStep(step)}; ${madeInView} of them are in this view.`;
+
+  colourGlyphs();
+  if (view.selected !== null) drawSelectedChart();
+  RUN_CHARTS.forEach((chart, i) => {
+    const value = runChartCursors[i](step);
+    document.getElementById(chart.valueElement).textContent = value === null ? "–" : chart.format(value);
+  });
+  if (selectedChartCursor) {
+    const penalty = selectedChartCursor(step);
+    document.getElementById("now-selected").textContent = penalty === null ? "not made yet" : penalty.toFixed(4);
+  }
+  fillTable();
+}
+
+function start() {
+  document.getElementById("page-meta").textContent =
+    `${run.env_id}  ·  seed ${run.seed}  ·  penalty between 0 and ${run.penalty}  ·  ${formatStep(run.total_timesteps)} training steps`;
+  document.getElementById("ramp-mid-label").textContent = (run.penalty / 2).toString();
+  document.getElementById("ramp-max-label").textContent = run.penalty.toString();
+  readRampColours();
+  drawCells();
+
+  if (run.stages.length > 1) {
+    buildButtons("stage-buttons", run.stages, run.stages.map((_, i) => i), view.stage, value => { view.stage = value; buildGlyphs(); render(); });
+  } else {
+    document.getElementById("stage-control").style.display = "none";       // an environment without key and door has one stage
+  }
+  buildButtons("facing-buttons", DIRECTION_NAMES.map((name, i) => DIRECTION_ARROWS[i] + " " + name), [0, 1, 2, 3], view.facing,
+               value => { view.facing = value; buildGlyphs(); render(); });
+
+  const slider = document.getElementById("frame-slider");
+  slider.max = run.steps.length - 1;
+  slider.addEventListener("input", () => { view.frame = Number(slider.value); render(); });
+  const playButton = document.getElementById("play");
+  let timer = null;
+  playButton.addEventListener("click", () => {
+    view.playing = !view.playing;
+    playButton.textContent = view.playing ? "Pause" : "Play";
+    if (!view.playing) { clearInterval(timer); return; }
+    if (view.frame === run.steps.length - 1) view.frame = 0;      // at the end: start again from the first snapshot
+    timer = setInterval(() => {
+      if (view.frame >= run.steps.length - 1) { playButton.click(); return; }
+      view.frame += 1;
+      render();
+    }, 120);
+  });
+  // the colours of the ramp differ between the light and the dark theme
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { readRampColours(); render(); });
+
+  runChartCursors = RUN_CHARTS.map(chart => drawLineChart(document.getElementById(chart.container), chart));
+  buildGlyphs();
+  render();
+}
+start();
+</script>
+</body>
+</html>

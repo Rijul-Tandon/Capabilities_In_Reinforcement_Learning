@@ -143,17 +143,22 @@ jobs:
             echo "Generating all plots for $env in $PLOTS_DIR..."
             # Learning curves: baseline vs manual penalty vs learned penalty on the same axes
             python src/plot_comparison.py --env-id $env --plots-dir "${PLOTS_DIR}/reward_comparison"
-            # Q-value overestimation, once per shaped agent (the script writes fixed file names, hence two folders)
-            python src/plot_q_overestimation.py --env-id $env --plots-dir "${PLOTS_DIR}/overestimation_manual_penalty" \
+            # Episode return on the original environment reward only (no penalty), per seed and as the mean over seeds
+            python src/plot_comparison.py --env-id $env --plots-dir "${PLOTS_DIR}/original_reward_comparison" --metrics episodic_return
+            # Q-values of the agents, once per shaped agent (the script writes fixed file names, hence two folders)
+            python src/plot_q_values.py --env-id $env --plots-dir "${PLOTS_DIR}/visualizing_q_values_manual_penalty" \
               --compare ddqn_baseline ddqn_reward_shaping --label-a "Baseline DDQN" --label-b "RS-DDQN"
-            python src/plot_q_overestimation.py --env-id $env --plots-dir "${PLOTS_DIR}/overestimation_learned_penalty" \
+            python src/plot_q_values.py --env-id $env --plots-dir "${PLOTS_DIR}/visualizing_q_values_learned_penalty" \
               --compare ddqn_baseline ddqn_learned_penalty --label-a "Baseline DDQN" --label-b "LP-DDQN"
             # Navigation heat maps (one column per agent, LP-DDQN included) and the irrelevant-action report
             python src/plot_state_action_freq.py --env-id $env --plots-dir "${PLOTS_DIR}/reward_comparison"
             python src/plot_training_action_freq.py --env-id $env --plots-dir "${PLOTS_DIR}/action_freq"
-            # The learned penalty itself: stuck-vs-moving curves and the penalty table drawn on the grid
-            # (DoorKey: one set of figures per task stage: start, key picked up, door opened)
+            # The learned penalty itself: stuck-vs-moving curves and the trained table drawn on the grid
+            # (DoorKey: one map per task stage: start, key picked up, door opened)
             python src/plot_learned_penalty.py --env-id $env --plots-dir "${PLOTS_DIR}/learned_penalty"
+            # One interactive HTML page per seed: the penalty of every transition at every training step, next to the
+            # original and shaped episode returns.  Download the file and open it in a browser.
+            python src/plot_penalty_explorer.py --env-id $env --plots-dir "${PLOTS_DIR}/learned_penalty"
           done
 
       - name: Commit and Push Plots

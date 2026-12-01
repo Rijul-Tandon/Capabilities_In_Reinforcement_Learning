@@ -1,6 +1,6 @@
-"""What the learned penalty head learned: its scores on stuck and moving transitions over training, the stuck rate
-and episode length of all agents, and the trained penalty table drawn on the grid (heat maps, transition arrows,
-histograms and a per-seed summary)."""
+"""What the learned penalty table learned: its scores on stuck and moving transitions over training, the stuck rate
+and episode length of all agents, and the trained table drawn on the grid as one mark per transition.
+plot_penalty_explorer.py shows the same table interactively, for every training step."""
 
 import argparse
 import csv
@@ -23,14 +23,8 @@ AGENTS = [
     ("ddqn_reward_shaping", "RS-DDQN (manual penalty)", "#ff7f0e"),
     ("ddqn_learned_penalty", "LP-DDQN (learned penalty)", "#2ca02c"),
 ]
-DIRECTION_NAMES = {0: "East", 1: "South", 2: "West", 3: "North"}
 DIRECTION_OFFSETS = {0: (1, 0), 1: (0, 1), 2: (-1, 0), 3: (0, -1)}      # (dx, dy) of one step forward; y grows downwards
 
-# Transition types of the learned table that are drawn on the grid
-TRANSITION_TYPES = ["stay", "forward", "turn"]
-# "pick up key" and "open door" are the two DoorKey transitions that change the task stage; they are in the summary only
-TRANSITION_COLOURS = {"stay": "#d62728", "forward": "#2ca02c", "turn": "#1f77b4", "pick up key": "#ff7f0e", "open door": "#9467bd"}
-TRANSITION_TITLES = {"stay": "stay in place  s → s", "forward": "move forward one cell", "turn": "turn on the spot"}
 SCORE_LABEL = "penalty score  (penalty = scale × score)"
 
 
@@ -144,9 +138,9 @@ def plot_training_curves(env_id, runs_by_agent, plots_dir, num_bins):
         plot_curve_over_seeds(ax, learned_runs, "metrics", "penalty_prob_move", bin_edges, "#2ca02c", "moving transitions")
         ax.set_ylim(-0.02, 1.02)
         ax.legend(loc="best", fontsize=9)
-        style_axes(ax, "Training step", "penalty score (penalty = scale × score)", f"Learned penalty head: what it penalises ({env_id})")
+        style_axes(ax, "Training step", "penalty score (penalty = scale × score)", f"Learned penalty head: what it penalises\n{env_id}")
         fig.tight_layout()
-        fig.savefig(plots_dir / "learned_penalty_probability.png", dpi=150)
+        fig.savefig(plots_dir / "learned_penalty_probability.png", dpi=150, bbox_inches="tight")
         plt.close(fig)
 
     # All agents side by side: stuck rate and episode length
@@ -160,15 +154,40 @@ def plot_training_curves(env_id, runs_by_agent, plots_dir, num_bins):
                 any_curve_drawn = True
         if any_curve_drawn:
             ax.legend(loc="best", fontsize=9)
-            style_axes(ax, "Training step", ylabel, f"{title} ({env_id})")
+            style_axes(ax, "Training step", ylabel, f"{title}\n{env_id}")
             fig.tight_layout()
-            fig.savefig(plots_dir / file_name, dpi=150)
+            fig.savefig(plots_dir / file_name, dpi=150, bbox_inches="tight")
         plt.close(fig)
 
 
 # ============================================================================
 # THE LEARNED TABLE ON THE GRID
 # ============================================================================
+
+def read_grid_layout(env_id, seed, action_set):
+    """The grid a run was trained on: its state space, the (W, H) boolean wall map and the marks {(x, y): "S" / "G" / "K" / "D"}."""
+    env = make_env(env_id, seed, action_set)
+    env.reset(seed=seed)
+    space = DiscreteStateSpace(env, env_id)
+    grid = env.unwrapped.grid
+    walls = np.zeros((space.width, space.height), dtype=bool)
+    marks = {tuple(int(coordinate) for coordinate in env.unwrapped.agent_pos): "S"}
+    for x in range(space.width):
+        for y in range(space.height):
+            cell = grid.get(x, y)
+            if cell is None:
+                continue
+            if cell.type == "wall":
+                walls[x, y] = True
+            elif cell.type == "goal":
+                marks[(x, y)] = "G"
+            elif cell.type == "key":
+                marks[(x, y)] = "K"
+            elif cell.type == "door":
+                marks[(x, y)] = "D"
+    env.close()
+    return space, walls, marks
+
 
 def load_score_table(head_path, num_states):
     """The trained table as a (num_states, num_states) array: score[s, s'] = sigmoid(logit), NaN for a transition the agent never made."""
@@ -184,36 +203,26 @@ def load_score_table(head_path, num_states):
 
 
 def penalty_maps(score_table, space, walls, has_key, door_open):
-    """The score of each transition type from every cell, in one task stage (has_key, door_open): per type four
-    (W, H) maps, one per facing direction.  NaN for walls, for moves into a wall and for transitions the agent never made."""
+    """The scores of staying in place and of moving forward from every cell, in one task stage (has_key, door_open):
+    for each, four (W, H) maps, one per facing direction.  NaN for walls and for transitions the agent never made."""
     width, height = space.width, space.height
-    free = ~walls       # (W, H) boolean: cells the agent can stand on
-    stay_maps, move_maps, turn_maps = [], [], []
-
+    stay_maps, move_maps = [], []
     for direction in range(4):
         step_x, step_y = DIRECTION_OFFSETS[direction]
         stay_scores = np.full((width, height), np.nan)
         move_scores = np.full((width, height), np.nan)
-        turn_scores = np.full((width, height), np.nan)
         for x in range(width):
             for y in range(height):
-                if not free[x, y]:
+                if walls[x, y]:
                     continue
                 state = space.index(x, y, direction, has_key, door_open)
                 stay_scores[x, y] = score_table[state, state]
                 ahead_x, ahead_y = x + step_x, y + step_y
                 if 0 <= ahead_x < width and 0 <= ahead_y < height and not walls[ahead_x, ahead_y]:
                     move_scores[x, y] = score_table[state, space.index(ahead_x, ahead_y, direction, has_key, door_open)]
-                # turning: the mean score of the turn to the left and the turn to the right, over those the agent made
-                left_turn_score = score_table[state, space.index(x, y, (direction - 1) % 4, has_key, door_open)]
-                right_turn_score = score_table[state, space.index(x, y, (direction + 1) % 4, has_key, door_open)]
-                if np.isfinite(left_turn_score) or np.isfinite(right_turn_score):
-                    turn_scores[x, y] = np.nanmean([left_turn_score, right_turn_score])
         stay_maps.append(stay_scores)
         move_maps.append(move_scores)
-        turn_maps.append(turn_scores)
-
-    return {"stay": stay_maps, "forward": move_maps, "turn": turn_maps}
+    return {"stay": stay_maps, "forward": move_maps}
 
 
 def draw_layout(ax, walls, marks):
@@ -271,52 +280,11 @@ def plot_transition_map(env_id, run_title, file_tag, maps, walls, marks, plots_d
     plt.close(fig)
 
 
-def plot_penalty_histogram(env_id, run_title, file_tag, maps, plots_dir):
-    """Distribution of the scores over the free cells, one histogram per transition type."""
-    fig, ax = plt.subplots(figsize=(7, 3.8))
-    for transition_type in TRANSITION_TYPES:
-        scores = np.concatenate([score_map[np.isfinite(score_map)].ravel() for score_map in maps[transition_type]])
-        if not len(scores):
-            continue
-        colour = TRANSITION_COLOURS[transition_type]
-        ax.hist(scores, bins=np.linspace(0, 1, 26), color=colour, alpha=0.45,
-                label=f"{transition_type} (mean {scores.mean():.2f}, n={len(scores)})")
-        ax.axvline(scores.mean(), color=colour, lw=1.5, ls="--")
-    ax.set_xlim(0, 1)
-    ax.legend(fontsize=9, loc="best")
-    style_axes(ax, SCORE_LABEL, "number of (cell, direction) entries", f"Learned penalty distribution by transition type ({env_id}, {run_title})")
-    fig.tight_layout()
-    fig.savefig(plots_dir / f"{env_id}_penalty_histogram_{file_tag}.png", dpi=150)
-    plt.close(fig)
-
-
-def plot_penalty_tables(env_id, learned_runs, plots_dir):
-    """The three figures of every learned-penalty run, then one summary figure over the seeds."""
-    mean_scores_by_seed = {}
+def plot_transition_maps(env_id, learned_runs, plots_dir):
+    """One transition map per learned-penalty run; DoorKey gets one per task stage."""
     for seed, run in sorted(learned_runs.items()):
-        config = run["config"]
-
         # the grid layout this run was trained on, and its state space
-        env = make_env(env_id, seed, config.get("action_set", "task"))
-        env.reset(seed=seed)
-        space = DiscreteStateSpace(env, env_id)
-        grid = env.unwrapped.grid
-        walls = np.zeros((space.width, space.height), dtype=bool)
-        marks = {tuple(env.unwrapped.agent_pos): "S"}
-        for x in range(space.width):
-            for y in range(space.height):
-                cell = grid.get(x, y)
-                if cell is None:
-                    continue
-                if cell.type == "wall":
-                    walls[x, y] = True
-                elif cell.type == "goal":
-                    marks[(x, y)] = "G"
-                elif cell.type == "key":
-                    marks[(x, y)] = "K"
-                elif cell.type == "door":
-                    marks[(x, y)] = "D"
-        env.close()
+        space, walls, marks = read_grid_layout(env_id, seed, run["config"].get("action_set", "task"))
 
         # the trained table
         head_path = run["run_dir"] / "penalty_net.pt"
@@ -327,8 +295,8 @@ def plot_penalty_tables(env_id, learned_runs, plots_dir):
             print(f"[plot_learned_penalty] {run['run_dir'].name}: penalty_net.pt does not match the current table format; skipped")
             continue
 
-        # DoorKey has three task stages and the table holds separate transitions for each: one set of figures per stage.
-        # (file suffix, text for the titles, key picked, door opened)
+        # DoorKey has three task stages and the table holds separate transitions for each: one map per stage.
+        # (file suffix, text for the title, key picked, door opened)
         if space.with_key_door:
             stages = [("_initial", ", before the key is picked up", False, False),
                       ("_key_picked", ", key picked up and door closed", True, False),
@@ -336,84 +304,9 @@ def plot_penalty_tables(env_id, learned_runs, plots_dir):
         else:
             stages = [("", "", False, False)]
         subtitle = f"{int(np.isfinite(score_table).sum())} transitions made by the agent in all"
-        maps_of_all_stages = {transition_type: [] for transition_type in TRANSITION_TYPES}      # for the summary
-
         for stage_suffix, stage_title, has_key, door_open in stages:
             maps = penalty_maps(score_table, space, walls, has_key, door_open)
-            for transition_type in TRANSITION_TYPES:
-                maps_of_all_stages[transition_type].extend(maps[transition_type])
-            run_title = f"seed {seed}{stage_title}"
-            file_tag = f"seed{seed}{stage_suffix}"
-            plot_transition_map(env_id, run_title, file_tag, maps, walls, marks, plots_dir, subtitle)
-            plot_penalty_histogram(env_id, run_title, file_tag, maps, plots_dir)
-
-            # the table as heat maps: one row per transition type, one column per facing direction
-            fig, axes = plt.subplots(len(TRANSITION_TYPES), 4, figsize=(3.4 * 4 + 1.2, 3.3 * len(TRANSITION_TYPES)), squeeze=False)
-            for row, transition_type in enumerate(TRANSITION_TYPES):
-                for direction in range(4):
-                    ax = axes[row, direction]
-                    scores = maps[transition_type][direction]
-                    # the maps are indexed [x, y] but imshow expects [row = y, column = x], hence the transpose
-                    image = ax.imshow(scores.T, origin="upper", cmap="Reds", vmin=0.0, vmax=1.0, aspect="equal")
-                    for x in range(space.width):
-                        for y in range(space.height):
-                            if not walls[x, y] and np.isfinite(scores[x, y]):
-                                ax.text(x, y, f"{scores[x, y]:.3f}", ha="center", va="center", fontsize=6,
-                                        color="black" if scores[x, y] < 0.6 else "white")
-                    draw_layout(ax, walls, marks)
-                    panel_title = TRANSITION_TITLES[transition_type] + f"\nfacing {DIRECTION_NAMES[direction]}"
-                    ax.set_title(panel_title, fontsize=10, fontweight="bold", pad=6)
-            fig.subplots_adjust(right=0.9, wspace=0.08, hspace=0.3)
-            # one colour bar for all panels, in its own narrow axes at the right edge: [left, bottom, width, height]
-            colour_bar = fig.colorbar(image, cax=fig.add_axes([0.92, 0.2, 0.015, 0.6]))
-            colour_bar.set_label(SCORE_LABEL, fontsize=9)
-            fig.suptitle(f"{env_id} — learned penalty table, {run_title}  ({subtitle})", fontsize=11, fontweight="bold", y=0.995)
-            fig.text(0.44, 0.005, "S = Start   G = Goal   K = Key   D = Door   dark = wall   no number = the agent never made that transition",
-                     ha="center", va="bottom", fontsize=8, color="#444444")
-            fig.savefig(plots_dir / f"{env_id}_penalty_table_{file_tag}.png", dpi=170, bbox_inches="tight")
-            plt.close(fig)
-
-        # mean score of each transition type over all cells, directions and stages
-        mean_scores_by_seed[seed] = {}
-        for transition_type in TRANSITION_TYPES:
-            mean_scores_by_seed[seed][transition_type] = float(np.nanmean(np.stack(maps_of_all_stages[transition_type])))
-        if space.with_key_door:
-            # The two transitions that change the stage keep (x, y, direction) and switch one flag on.  A state index
-            # ends in the two binary digits (key picked, door opened), so index % 4 is 0, 2 and 3 in the three stages.
-            from_states, to_states = np.nonzero(np.isfinite(score_table))       # every transition the agent made
-            same_place = from_states // 4 == to_states // 4
-            picks_up_key = same_place & (from_states % 4 == 0) & (to_states % 4 == 2)
-            opens_door = same_place & (from_states % 4 == 2) & (to_states % 4 == 3)
-            if picks_up_key.any():
-                mean_scores_by_seed[seed]["pick up key"] = float(score_table[from_states[picks_up_key], to_states[picks_up_key]].mean())
-            if opens_door.any():
-                mean_scores_by_seed[seed]["open door"] = float(score_table[from_states[opens_door], to_states[opens_door]].mean())
-        print(f"[plot_learned_penalty] seed {seed}: "
-              + ", ".join(f"{transition_type} {mean_score:.4f}" for transition_type, mean_score in mean_scores_by_seed[seed].items()))
-
-    # Summary: mean score per transition type, one group of bars per seed
-    if mean_scores_by_seed:
-        seeds = sorted(mean_scores_by_seed)
-        bar_types = []      # the types that at least one seed has, in the order of TRANSITION_COLOURS
-        for transition_type in TRANSITION_COLOURS:
-            if any(transition_type in mean_scores for mean_scores in mean_scores_by_seed.values()):
-                bar_types.append(transition_type)
-        bar_width = 0.8 / len(bar_types)
-        fig, ax = plt.subplots(figsize=(1.4 * len(seeds) + 3.5, 3.6))
-        for bar_number, transition_type in enumerate(bar_types):
-            # a seed whose agent never picked up the key or opened the door has no bar for that transition
-            heights = [mean_scores_by_seed[seed].get(transition_type, np.nan) for seed in seeds]
-            # the offset centres each seed's group of bars on its tick
-            ax.bar(np.arange(len(seeds)) + (bar_number - (len(bar_types) - 1) / 2) * bar_width, heights,
-                   width=bar_width, color=TRANSITION_COLOURS[transition_type], label=transition_type)
-        ax.set_xticks(np.arange(len(seeds)))
-        ax.set_xticklabels([f"seed {seed}" for seed in seeds])
-        ax.set_ylim(0, 1)
-        ax.legend(fontsize=9, loc="best")
-        style_axes(ax, "", "mean penalty score", f"Learned penalty by transition type ({env_id})")
-        fig.tight_layout()
-        fig.savefig(plots_dir / f"{env_id}_penalty_table_summary.png", dpi=150)
-        plt.close(fig)
+            plot_transition_map(env_id, f"seed {seed}{stage_title}", f"seed{seed}{stage_suffix}", maps, walls, marks, plots_dir, subtitle)
 
 
 def main():
@@ -435,7 +328,7 @@ def main():
 
     plot_training_curves(args.env_id, runs_by_agent, plots_dir, args.bins)
     if runs_by_agent["ddqn_learned_penalty"]:
-        plot_penalty_tables(args.env_id, runs_by_agent["ddqn_learned_penalty"], plots_dir)
+        plot_transition_maps(args.env_id, runs_by_agent["ddqn_learned_penalty"], plots_dir)
     print(f"[plot_learned_penalty] wrote plots to {plots_dir}")
 
 

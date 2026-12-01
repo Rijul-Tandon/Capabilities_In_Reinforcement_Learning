@@ -34,6 +34,18 @@ class DiscreteStateSpace:
             state_index = (state_index * 2 + int(bool(has_key))) * 2 + int(bool(door_open))
         return state_index
 
+    def decode(self, state_index):
+        """The inverse of index(): a state index -> (x, y, direction, has_key, door_open)."""
+        state_index = int(state_index)
+        has_key, door_open = False, False
+        if self.with_key_door:
+            door_open = state_index % 2 == 1            # the last binary digit
+            has_key = (state_index // 2) % 2 == 1       # the digit before it
+            state_index = state_index // 4
+        direction = state_index % 4
+        cell = state_index // 4                         # x * H + y
+        return cell // self.height, cell % self.height, direction, has_key, door_open
+
 
 class TransitionPenaltyHead(nn.Module):
     """One learnable logit for every transition s -> s' that the agent has made at least once."""

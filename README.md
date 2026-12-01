@@ -67,7 +67,7 @@ Dictionary:                 Dictionary:              3D numpy array:            
   - **Color Channel (`[:, :, 1]`):** Divided by `5.0` (Max color ID = 5)
   - **State Channel (`[:, :, 2]`):** Divided by `3.0` (Max state ID = 3)
   - **Agent Direction (`agent_dir`):** Divided by `3.0` (Max direction ID = 3)
-- **Multi-Stage Heatmaps (DoorKey):** For `DoorKey` environments, Q-value overestimation and state-action frequency heatmaps are generated across **all 3 distinct task stages**:
+- **Multi-Stage Heatmaps (DoorKey):** For `DoorKey` environments, Q-value and state-action frequency heatmaps are generated across **all 3 distinct task stages**:
   1. `initial`: Key on ground, Door locked/closed.
   2. `key_picked`: Key in inventory, Door locked/closed.
   3. `door_opened`: Door unlocked and opened.
@@ -151,23 +151,27 @@ Capabilities_In_Reinforcement_Learning/
 │   ├── random_agent.py           # Entry point: runs a random action baseline
 │   ├── plot_comparison.py        # Generates Return & Goal Rate vs Epsilon comparison plots
 │   ├── plot_state_action_freq.py # Generates state-visit and action-frequency heatmaps
-│   └── plot_q_overestimation.py  # Generates DQN vs DDQN Q-value overestimation heatmaps & bar charts
+│   ├── plot_q_values.py          # Draws the Q-values of two agents as heatmaps & a bar chart
+│   ├── plot_learned_penalty.py   # Learned-penalty curves and the trained penalty table on the grid
+│   └── plot_penalty_explorer.py  # Interactive HTML page: every learned penalty at every training step
 ├── .github/workflows/
 │   ├── run_experiments.yml       # Main workflow: trains all agents on all envs (3 seeds)
-│   └── run_overestimation.yml    # Overestimation workflow: DQN vs DDQN comparison (1 seed)
+│   ├── run_learned_penalty_experiments.yml   # Baseline vs manual penalty vs learned penalty
+│   └── run_q_value_visualization.yml         # Visualizing Q values: baseline vs reward shaping
 ├── run_comparison.ps1            # PowerShell script to run all agents + plot for one environment
 ├── requirements.txt              # Python dependencies
 ├── README.md                     # This file
 ├── results/                      # Training output (CSV logs, model weights, configs)
 ├── plots/                        # Unified root directory for generated output
 │   └── plots_<timestamp>/        # Timestamped execution run folder
-│       ├── overestimation/       # Directional 4x3 Q-value overestimation heatmaps
+│       ├── visualizing_q_values/ # Directional 4x3 Q-value heatmaps (inside its q_values/ folder)
 │       │   ├── DoorKey/          # Structured per environment
-│       │   │   ├── seed_1/       # q_overestimation_initial, key_picked, door_opened
+│       │   │   ├── seed_1/       # q_values_initial, key_picked, door_opened
 │       │   │   └── seed_2/
 │       │   └── Empty/
 │       │       └── seed_1/
 │       ├── reward_comparison/    # Training curves (per seed & aggregated) + test performance heatmaps
+│       ├── original_reward_comparison/   # Episode return on the original environment reward only
 │       │   ├── MiniGrid-Empty-6x6-v0_comparison_all_seeds.png
 │       │   └── MiniGrid-DoorKey-6x6-v0_test_seed1_initial.png
 │       └── action_freq/          # Training state-action frequency heatmaps
@@ -262,9 +266,9 @@ results/MiniGrid-Empty-8x8-v0__dqn_baseline__1__1718300000/
 
 ---
 
-## DQN vs DDQN Overestimation Experiment
+## Visualizing Q Values
 
-The `run_overestimation.yml` workflow trains both **Standard DQN** (`dqn_vanilla.py`) and **Double DQN** (`ddqn_baseline.py`) on all 4 environments with a fixed layout (seed=1). After training, `plot_q_overestimation.py` generates:
+The `run_q_value_visualization.yml` workflow trains the **Double DQN baseline** (`ddqn_baseline.py`) and the **reward-shaped Double DQN** (`ddqn_reward_shaping.py`) on both environments with a fixed layout. After training, `plot_q_values.py` generates the two figures below; pass `--compare dqn_vanilla ddqn_baseline` to compare standard DQN with Double DQN instead:
 
 1. **Q-Value Heatmaps**: For each environment, a 3-panel grid showing `DQN Max Q | DDQN Max Q | Difference (DQN - DDQN)`. Red cells in the difference panel indicate where standard DQN overestimates relative to DDQN.
 

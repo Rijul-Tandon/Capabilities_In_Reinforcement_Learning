@@ -1,1 +1,4 @@
 cite the external lemmas in step 1 , which is used to derive the L self and L cross 
+
+The summation equals 1 because \(d_{s'}^\pi\) is a normalized state visitation distribution.
+
