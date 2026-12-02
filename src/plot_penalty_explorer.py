@@ -1,5 +1,6 @@
 """Writes one interactive HTML page per learned-penalty run: the agent is walked through the grid by hand and the
-page shows the learned penalty of each action at its current state, for any training episode, next to the return curves.
+page shows, for each action at its current state, the sigmoid output of the penalty network, the flag it rounds to and
+the resulting penalty (0 or PENALTY), for any training episode, next to the return curves.
 The page (penalty_explorer_template.html filled with the run's data) opens in any browser, without internet."""
 
 import argparse
@@ -52,8 +53,8 @@ def build_run_data(env_id, seed, run):
     if not history_path.exists():
         return None
     history = np.load(history_path)
-    if "transitions" not in history.files:
-        return None             # a run of the earlier version, which kept a table over (s, s') without the action
+    if "probabilities" not in history.files:
+        return None             # a run of an earlier version, whose penalty was a continuous score, not a flag
     config = run["config"]
     action_set = config.get("action_set", "task")
     space, walls, marks = read_grid_layout(env_id, seed, action_set)
@@ -96,7 +97,7 @@ def build_run_data(env_id, seed, run):
     return {
         "env_id": env_id,
         "seed": seed,
-        "penalty": config["penalty"],                           # the cap: the penalty of a transition is penalty * score
+        "penalty": config["penalty"],                           # the penalty of an action is penalty * flag, so 0 or this
         "total_timesteps": config["total_timesteps"],
         "width": space.width,
         "height": space.height,
@@ -107,7 +108,8 @@ def build_run_data(env_id, seed, run):
         "steps": snapshot_steps.tolist(),                       # training step of each snapshot of the penalties
         "frame_episodes": frame_episodes.tolist(),              # episode number of each snapshot
         "transitions": transitions,
-        "scores": np.round(history["scores"][frames].astype(float), 5).tolist(),      # [frame][transition], in (0, 1)
+        "probabilities": np.round(history["probabilities"][frames].astype(float), 4).tolist(),    # [frame][transition]: sigmoid output, in (0, 1)
+        "scores": history["scores"][frames].astype(int).tolist(),                     # [frame][transition]: the flag, 0 or 1
         "visits": history["visits"][frames].tolist(),                                 # [frame][transition], cumulative
         "curve_episodes": (points + 1).tolist(),                # episode number of each point of the return curves
         "original_return": np.round(original_return[points], 4).tolist(),
@@ -133,7 +135,7 @@ def main():
     for seed, run in sorted(learned_runs.items()):
         run_data = build_run_data(args.env_id, seed, run)
         if run_data is None:
-            print(f"[plot_penalty_explorer] {run['run_dir'].name}: no penalty history of (s, a, s') transitions; skipped")
+            print(f"[plot_penalty_explorer] {run['run_dir'].name}: no penalty history with flags; skipped")
             continue
         # "</" would end the <script> block that holds the JSON, so it is written as "<\/"
         run_json = json.dumps(run_data, separators=(",", ":")).replace("</", "<\\/")

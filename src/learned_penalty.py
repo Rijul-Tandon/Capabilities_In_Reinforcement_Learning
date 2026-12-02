@@ -1,20 +1,20 @@
-"""A small MLP that replaces the fixed stuck penalty by a learned penalty for every transition (s, a, s'), and the
-rule that trains it on the true environment reward: a meta-gradient through the agent's TD step."""
+"""A small MLP that replaces the fixed stuck penalty by a learned one: it reads the observation the Q-network reads
+and gives every action a flag (1 = penalised, 0 = not).  It is trained on the true environment reward by a
+meta-gradient through the agent's TD step."""
 
 import copy
-import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.func import functional_call
 
 # every hyperparameter used here is defined in the configuration section of dqn_common.py
-from dqn_common import (BUFFER_SIZE, GAMMA, HIDDEN_SIZE, LEARNING_RATE, MAX_GRADIENT_NORM, PENALTY, PENALTY_HIDDEN_SIZE,
+from dqn_common import (GAMMA, HIDDEN_SIZE, LEARNING_RATE, MAX_GRADIENT_NORM, PENALTY, PENALTY_HIDDEN_SIZE,
                         PENALTY_LR, PENALTY_META_TEMPERATURE, TARGET_NETWORK_FREQUENCY, TRAIN_FREQUENCY, QNetwork)
 
 
 class DiscreteStateSpace:
-    """Enumerates the MiniGrid states of one environment: maps a state to its index in 0 .. size - 1."""
+    """Numbers the MiniGrid states of one environment, for the plots: maps a state to its index in 0 .. size - 1."""
 
     def __init__(self, env, env_id):
         self.width = int(env.unwrapped.width)
@@ -24,8 +24,6 @@ class DiscreteStateSpace:
         self.with_key_door = "DoorKey" in env_id
         # number of states N = W * H cells, times 4 directions, times 4 (key picked, door opened) combinations
         self.size = self.width * self.height * 4 * (4 if self.with_key_door else 1)
-        # length of the vector features() returns: one-hot x, one-hot y, one-hot direction, and the two DoorKey flags
-        self.feature_dim = self.width + self.height + 4 + (2 if self.with_key_door else 0)
 
     def index(self, x, y, direction, has_key=False, door_open=False):
         # the cell is x * H + y; each cell has 4 consecutive indices, one per direction
@@ -47,70 +45,36 @@ class DiscreteStateSpace:
         cell = state_index // 4                         # x * H + y
         return cell // self.height, cell % self.height, direction, has_key, door_open
 
-    def features(self, state_index):
-        """A state as the penalty network sees it: a vector of length feature_dim."""
-        x, y, direction, has_key, door_open = self.decode(state_index)
-        # x, y and the direction are one-hot, not numbers: a single weight then belongs to one column, one row or one
-        # direction, so the network can treat one cell differently from its neighbour, while states that share a
-        # column, a row or a direction still share weights.
-        features = torch.zeros(self.feature_dim)
-        features[x] = 1.0                                           # positions 0 .. W - 1
-        features[self.width + y] = 1.0                              # positions W .. W + H - 1
-        features[self.width + self.height + direction] = 1.0        # the next 4 positions
-        if self.with_key_door:
-            features[self.width + self.height + 4] = float(has_key)
-            features[self.width + self.height + 5] = float(door_open)
-        return features
-
 
 class PenaltyNetwork(nn.Module):
-    """A 3-layer MLP: the features of a transition (s, a, s') -> one logit.  The penalty is PENALTY * sigmoid(logit)."""
+    """MLP with one output head per action: observation (batch, observation_dim) -> logits (batch, num_actions)."""
 
-    def __init__(self, state_space, num_actions):
+    def __init__(self, observation_dim, num_actions):
         super().__init__()
-        self.state_space = state_space
-        self.num_actions = num_actions
-        # input: features of s, one-hot action a, features of s'
-        input_dim = 2 * state_space.feature_dim + num_actions
-        # two small hidden layers and one output: input -> hidden -> hidden -> logit
-        self.hidden_layer_1 = nn.Linear(input_dim, PENALTY_HIDDEN_SIZE)
+        # The input is the observation vector of the Q-network, unchanged.  The action is NOT an input: every action
+        # has its own output, so the penalty of the pair (s, a) is output number a of the network at state s.
+        self.hidden_layer_1 = nn.Linear(observation_dim, PENALTY_HIDDEN_SIZE)
         self.hidden_layer_2 = nn.Linear(PENALTY_HIDDEN_SIZE, PENALTY_HIDDEN_SIZE)
-        self.output_layer = nn.Linear(PENALTY_HIDDEN_SIZE, 1)
+        self.output_layer = nn.Linear(PENALTY_HIDDEN_SIZE, num_actions)
         # Xavier-uniform weights and zero biases.  The starting logits are then scattered around 0, so the starting
-        # penalties PENALTY * sigmoid(logit) are scattered around PENALTY / 2 and differ from transition to transition;
-        # the sigmoid keeps every penalty between 0 and PENALTY.
+        # probabilities sigmoid(logit) are scattered around 0.5: about half of the (state, action) pairs start penalised.
         for layer in [self.hidden_layer_1, self.hidden_layer_2, self.output_layer]:
             nn.init.xavier_uniform_(layer.weight)
             nn.init.zeros_(layer.bias)
 
-        # The transitions the agent has made so far.  An action leads from s to one next state, so there cannot be more
-        # than num_states * num_actions of them; each gets a slot (a row number) the first time the agent makes it.
-        # The slots are bookkeeping, not weights: the replay buffer stores a slot per step, and the plots list the
-        # penalty of every transition that was made.  Buffers are saved with the weights (penalty_net.pt).
-        max_transitions = state_space.size * num_actions
-        self.slot_of_transition = {}                            # (s, a, s') -> slot
-        self.register_buffer("transitions", torch.full((max_transitions, 3), -1, dtype=torch.long))     # s, a, s' of every slot
-        self.register_buffer("transition_features", torch.zeros(max_transitions, input_dim))            # network input of every slot
+    def forward(self, observations):
+        hidden = torch.relu(self.hidden_layer_1(observations.float()))      # (batch, PENALTY_HIDDEN_SIZE)
+        hidden = torch.relu(self.hidden_layer_2(hidden))                    # (batch, PENALTY_HIDDEN_SIZE)
+        return self.output_layer(hidden)                                    # (batch, num_actions): one logit per action
 
-    def slot(self, state_index, action, next_state_index):
-        """Slot of the transition (s, a, s').  A transition made for the first time gets the next free slot."""
-        transition = (state_index, action, next_state_index)
-        if transition not in self.slot_of_transition:
-            new_slot = len(self.slot_of_transition)
-            self.slot_of_transition[transition] = new_slot
-            self.transitions[new_slot] = torch.tensor(transition)
-            action_one_hot = torch.zeros(self.num_actions)
-            action_one_hot[action] = 1.0
-            # the network input: [features of s, one-hot a, features of s']
-            self.transition_features[new_slot] = torch.cat([self.state_space.features(state_index), action_one_hot,
-                                                            self.state_space.features(next_state_index)])
-        return self.slot_of_transition[transition]
-
-    def logits(self, slots):
-        """logit(s, a, s') of the transitions in these slots.  `slots` is an index tensor (batch,) or one index."""
-        hidden = torch.relu(self.hidden_layer_1(self.transition_features[slots]))   # (batch, PENALTY_HIDDEN_SIZE)
-        hidden = torch.relu(self.hidden_layer_2(hidden))                            # (batch, PENALTY_HIDDEN_SIZE)
-        return self.output_layer(hidden).squeeze(-1)                                # (batch, 1) -> (batch,)
+    def probabilities_and_flags(self, observations):
+        """For every action: sigmoid(logit) in (0, 1), and that number rounded to the flag 0 or 1.  Both (batch, num_actions)."""
+        probabilities = torch.sigmoid(self(observations))
+        rounded = torch.round(probabilities)        # 1 where the probability is above 0.5 (logit above 0), else 0
+        # Rounding has a zero gradient everywhere, which alone would make the network untrainable.  Straight-through
+        # estimator: the VALUE of `flags` is `rounded` (the bracket is exactly 0), its GRADIENT is that of `probabilities`.
+        flags = rounded + (probabilities - probabilities.detach())
+        return probabilities, flags
 
 
 # ============================================================================
@@ -122,14 +86,9 @@ class MetaGradientPenaltyTrainer:
 
     def __init__(self, penalty_net, observation_dim, num_actions, device):
         self.penalty_net = penalty_net
-        self.device = device
         # eps is far below Adam's default of 1e-8.  The meta-gradient reaches the network through one small step of the
         # agent, so it is tiny (about 1e-8 per weight in a test run); with the default eps Adam would shrink such steps to almost nothing.
         self.penalty_optimizer = torch.optim.Adam(penalty_net.parameters(), lr=PENALTY_LR, eps=1e-15)
-
-        # The network's slot of every transition in the replay buffer, stored at the transition's buffer position.  The
-        # buffer keeps the true reward, so a sampled batch can be shaped by the network as it is now, not as it was then.
-        self.buffer_transition_slots = np.zeros(BUFFER_SIZE, dtype=np.int64)
 
         # Q_true: a critic of the agent's size, trained by Double DQN on the TRUE reward
         self.true_q_net = QNetwork(observation_dim, num_actions, HIDDEN_SIZE).to(device)
@@ -142,16 +101,14 @@ class MetaGradientPenaltyTrainer:
         self.last_head_loss = float("nan")
         self.last_true_q_loss = float("nan")
 
-    def record_transition(self, buffer_position, transition_slot):
-        self.buffer_transition_slots[buffer_position] = transition_slot
+    def penalties(self, observations, actions):
+        """Current penalty rho(s, a) of each pair, shape (batch,): |PENALTY| if the flag is 1, else 0.  Differentiable in the network."""
+        _, flags = self.penalty_net.probabilities_and_flags(observations)       # (batch, num_actions)
+        flags_taken = flags.gather(1, actions.unsqueeze(1)).squeeze(1)          # (batch,): the head of the action that was taken
+        # PENALTY is negative, hence the minus sign: rho is positive.
+        return -PENALTY * flags_taken
 
-    def penalties(self, buffer_indices):
-        """Current penalty rho(s, a, s') of the transitions at these buffer positions, shape (batch,).  Differentiable in the network."""
-        transition_slots = torch.as_tensor(self.buffer_transition_slots[buffer_indices], device=self.device)
-        # rho = |PENALTY| * sigmoid(logit) lies in (0, |PENALTY|).  PENALTY is negative, hence the minus sign: rho is positive.
-        return -PENALTY * torch.sigmoid(self.penalty_net.logits(transition_slots))
-
-    def update(self, q_net, target_net, observations, actions, true_rewards, next_observations, terminated, buffer_indices, double_dqn):
+    def update(self, q_net, target_net, observations, actions, true_rewards, next_observations, terminated, double_dqn):
         """One step of the true-reward critic, then one meta-gradient step of the penalty network, on one replay batch."""
 
         # 1. Q_true: a separate critic, trained by plain Double DQN on the true reward
@@ -174,7 +131,7 @@ class MetaGradientPenaltyTrainer:
         #    functionally so that theta' stays differentiable in the penalty network:
         #        theta' = theta - lr * grad_theta L_TD(theta; r - rho)
         agent_parameters = dict(q_net.named_parameters())                          # theta, by parameter name
-        penalties = self.penalties(buffer_indices)                                 # rho, depends on the penalty network
+        penalties = self.penalties(observations, actions)                          # rho, depends on the penalty network
         with torch.no_grad():
             if double_dqn:
                 best_next_actions = q_net(next_observations).argmax(dim=1, keepdim=True)
@@ -200,8 +157,8 @@ class MetaGradientPenaltyTrainer:
             true_q_values = self.true_q_net(observations)                                         # (batch, num_actions)
         head_loss = -(policy * true_q_values).sum(dim=1).mean()                                   # -J
         penalty_parameters = list(self.penalty_net.parameters())                                  # eta: the weights of the MLP
-        # Every weight is shared by all transitions, so this step also moves the penalty of transitions that are not
-        # in the batch, including ones the agent has not made yet.
+        # Only the head of the action taken gets a gradient from a sample, but the hidden layers are shared by all
+        # states and actions, so this step also moves the flags of pairs that are not in the batch.
         penalty_gradients = torch.autograd.grad(head_loss, penalty_parameters)
         # autograd.grad returns the gradients instead of filling .grad, so they are handed to Adam by hand
         self.penalty_optimizer.zero_grad()

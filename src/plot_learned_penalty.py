@@ -1,5 +1,5 @@
-"""What the penalty MLP learned: its scores on stuck and moving transitions over training, the stuck rate and episode
-length of all agents, and the trained penalties drawn on the grid: one mark per action, one panel per facing direction.
+"""What the penalty MLP learned: the share of stuck and of moving steps it penalises over training, the stuck rate and
+episode length of all agents, and the trained flags drawn on the grid: one mark per action, one panel per facing direction.
 plot_penalty_explorer.py shows the same penalties interactively, for every training episode."""
 
 import argparse
@@ -25,7 +25,7 @@ AGENTS = [
 DIRECTION_OFFSETS = {0: (1, 0), 1: (0, 1), 2: (-1, 0), 3: (0, -1)}      # (dx, dy) of one step forward; y grows downwards
 DIRECTION_NAMES = ["East", "South", "West", "North"]                    # MiniGrid directions 0..3
 
-SCORE_LABEL = "penalty score  (penalty = scale × score)"
+PROBABILITY_LABEL = "sigmoid output of the head of the action  (above 0.5: flag 1, penalised)"
 
 
 # ============================================================================
@@ -130,17 +130,17 @@ def plot_training_curves(env_id, runs_by_agent, plots_dir, num_bins):
         return
     bin_edges = np.linspace(0, last_step + 1, num_bins + 1)     # + 1 so that the last logged step falls inside the last bin
 
-    # What the head penalises: its score on stuck and on moving transitions
+    # What the network penalises: the share of the agent's stuck steps, and of its moving steps, that had flag 1
     learned_runs = runs_by_agent["ddqn_learned_penalty"]
     if learned_runs:
         fig, ax = plt.subplots(figsize=(7, 4))
-        plot_curve_over_seeds(ax, learned_runs, "metrics", "penalty_prob_stuck", bin_edges, "#d62728", "stuck transitions (observation unchanged)")
-        plot_curve_over_seeds(ax, learned_runs, "metrics", "penalty_prob_move", bin_edges, "#2ca02c", "moving transitions")
+        plot_curve_over_seeds(ax, learned_runs, "metrics", "penalised_share_stuck", bin_edges, "#d62728", "stuck steps (observation unchanged)")
+        plot_curve_over_seeds(ax, learned_runs, "metrics", "penalised_share_move", bin_edges, "#2ca02c", "moving steps")
         ax.set_ylim(-0.02, 1.02)
         ax.legend(loc="best", fontsize=9)
-        style_axes(ax, "Training step", "penalty score (penalty = scale × score)", f"Learned penalty head: what it penalises\n{env_id}")
+        style_axes(ax, "Training step", "share of the steps penalised (flag = 1)", f"Learned penalty: which steps it penalises\n{env_id}")
         fig.tight_layout()
-        fig.savefig(plots_dir / "learned_penalty_probability.png", dpi=150, bbox_inches="tight")
+        fig.savefig(plots_dir / "learned_penalty_penalised_share.png", dpi=150, bbox_inches="tight")
         plt.close(fig)
 
     # All agents side by side: stuck rate and episode length
@@ -190,19 +190,20 @@ def read_grid_layout(env_id, seed, action_set):
 
 
 def load_final_scores(run_dir):
-    """The trained penalty score of every transition the agent made: {(state index, action): (score, next state index)}.
-    None if the run has no history of (s, a, s') transitions."""
+    """The trained network on every (state, action) pair the agent tried:
+    {(state index, action): (sigmoid output, flag 0 or 1, next state index)}.  None if the run has no such history."""
     history_path = run_dir / "penalty_history.npz"
     if not history_path.exists():
         return None
     history = np.load(history_path)
-    if "transitions" not in history.files:
-        return None         # a run of the earlier version, which kept a table over (s, s') without the action
-    final_scores = history["scores"][-1]        # the last snapshot is taken after the last training step
+    if "probabilities" not in history.files:
+        return None         # a run of an earlier version, whose penalty was a continuous score, not a flag
+    final_probabilities = history["probabilities"][-1]      # the last snapshot is taken after the last training step
+    final_flags = history["scores"][-1]                     # the same numbers rounded: 0 or 1
     scores = {}
     # with a fixed layout an action has one outcome, so (s, a) identifies the transition (s, a, s')
-    for (state, action, next_state), score in zip(history["transitions"], final_scores):
-        scores[(int(state), int(action))] = (float(score), int(next_state))
+    for (state, action, next_state), probability, flag in zip(history["transitions"], final_probabilities, final_flags):
+        scores[(int(state), int(action))] = (float(probability), int(flag), int(next_state))
     return scores
 
 
@@ -239,7 +240,8 @@ MARK_SHAPES = {
 
 def plot_transition_map(env_id, run_title, file_tag, scores, agent_action_names, space, walls, marks, has_key, door_open, plots_dir, subtitle):
     """One figure for one task stage (has_key, door_open): a panel per facing direction of the agent, and in every cell
-    one mark per action the agent took from that state, coloured by its penalty score.  Nothing is averaged."""
+    one mark per action the agent took from that state, coloured by the sigmoid output of that action's head and
+    outlined in black where the flag is 1 (penalised).  Nothing is averaged."""
     width, height = walls.shape
     colour_map = plt.get_cmap("Reds")
     panel_size = max(4.5, 0.62 * width)         # inches; grows with the grid so that the marks stay readable
@@ -257,7 +259,7 @@ def plot_transition_map(env_id, run_title, file_tag, scores, agent_action_names,
                 for action, action_name in enumerate(agent_action_names):
                     if (state, action) not in scores:
                         continue                # the agent never took this action in this state
-                    score, next_state = scores[(state, action)]
+                    probability, flag, next_state = scores[(state, action)]
                     mark = action_name
                     # "forward" that did not leave the cell: the way was blocked
                     if action_name == "forward" and space.decode(next_state)[:2] == (x, y):
@@ -266,13 +268,18 @@ def plot_transition_map(env_id, run_title, file_tag, scores, agent_action_names,
                         continue                # "drop" and "done" of the full action set have no mark
                     corners = [(x + along * facing_x - across * facing_y, y + along * facing_y + across * facing_x)
                                for along, across in MARK_SHAPES[mark]]
-                    ax.add_patch(plt.Polygon(corners, color=colour_map(score), ec="#555555", lw=0.5, zorder=3))
+                    # fill: the sigmoid output; outline: thick black if it rounds to 1 (penalised), thin grey if not
+                    ax.add_patch(plt.Polygon(corners, facecolor=colour_map(probability), edgecolor="black" if flag == 1 else "#999999",
+                                             linewidth=1.8 if flag == 1 else 0.5, zorder=3))
 
-    fig.subplots_adjust(left=0.02, right=0.90, bottom=0.05, top=0.90, wspace=0.04, hspace=0.10)
+    fig.subplots_adjust(left=0.02, right=0.90, bottom=0.075, top=0.90, wspace=0.04, hspace=0.10)     # bottom: room for the three legend lines
     colour_bar = fig.colorbar(plt.cm.ScalarMappable(cmap=colour_map, norm=plt.Normalize(0, 1)), cax=fig.add_axes([0.92, 0.25, 0.018, 0.45]))
-    colour_bar.set_label(SCORE_LABEL, fontsize=9)
-    fig.suptitle(f"{env_id}\nlearned penalty of each action, {run_title}\n{subtitle}", fontsize=11, fontweight="bold")
-    fig.text(0.46, 0.012, "arrow = forward   bar = forward, blocked   triangle = turn to that side   diamond = pickup   square = toggle\n"
+    colour_bar.set_label(PROBABILITY_LABEL, fontsize=9)
+    colour_bar.ax.axhline(0.5, color="black", linewidth=1.5)       # the rounding threshold
+    colour_bar.set_ticks([0, 0.5, 1])
+    fig.suptitle(f"{env_id}\nlearned penalty flag of each action, {run_title}\n{subtitle}", fontsize=11, fontweight="bold")
+    fig.text(0.46, 0.012, "thick black outline = penalised (flag 1, penalty = PENALTY)   thin grey outline = not penalised (flag 0)\n"
+                          "arrow = forward   bar = forward, blocked   triangle = turn to that side   diamond = pickup   square = toggle\n"
                           "S = Start   G = Goal   K = Key   D = Door   dark = wall   nothing drawn = the agent never took that action there",
              ha="center", va="bottom", fontsize=8.5, color="#444444")
     fig.savefig(plots_dir / f"{env_id}_penalty_transitions_{file_tag}.png", dpi=150, bbox_inches="tight")
@@ -289,7 +296,7 @@ def plot_transition_maps(env_id, learned_runs, plots_dir):
         # the trained penalty of every transition the agent made
         scores = load_final_scores(run["run_dir"])
         if scores is None:
-            print(f"[plot_learned_penalty] {run['run_dir'].name}: no penalty history of (s, a, s') transitions; skipped")
+            print(f"[plot_learned_penalty] {run['run_dir'].name}: no penalty history with flags; skipped")
             continue
         num_actions = 1 + max(action for _, action in scores)
         agent_action_names = action_names(env_id, action_set, num_actions)
@@ -302,7 +309,8 @@ def plot_transition_maps(env_id, learned_runs, plots_dir):
                       ("_door_opened", ", door opened", True, True)]
         else:
             stages = [("", "", False, False)]
-        subtitle = f"{len(scores)} transitions (s, a, s') made by the agent in all"
+        num_penalised = sum(flag for _, flag, _ in scores.values())
+        subtitle = f"{num_penalised} of the {len(scores)} (state, action) pairs the agent tried are penalised"
         for stage_suffix, stage_title, has_key, door_open in stages:
             plot_transition_map(env_id, f"seed {seed}{stage_title}", f"seed{seed}{stage_suffix}", scores, agent_action_names,
                                 space, walls, marks, has_key, door_open, plots_dir, subtitle)

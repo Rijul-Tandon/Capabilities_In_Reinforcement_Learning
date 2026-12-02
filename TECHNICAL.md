@@ -231,22 +231,13 @@ index = (index * 2 + key_picked) * 2 + door_opened          # DoorKey: two more 
 The count includes wall cells, which the agent never occupies. `key picked` and `door opened` are "sticky" within an
 episode: once the key has been carried or the door has been open they stay true until the episode ends.
 
-**Feature vector.** The penalty network does not receive the index. `DiscreteStateSpace.features` turns a state
-into a binary vector:
-
-```
-[ one-hot x (W entries) | one-hot y (H entries) | one-hot direction (4 entries) | key picked | door opened ]
-```
-
-The last two entries exist only in DoorKey. Its length is $W + H + 4$ in Empty and $W + H + 6$ in DoorKey.
-One-hot coordinates let the network treat one cell differently from its neighbour, while states that share a
-column, a row or a direction still share weights.
+The index is used only to record and plot the learned penalty. The penalty network itself does not receive it:
+its input is the observation vector of [section 5.1](#51-observation-vector-input-of-the-q-network).
 
 Worked example, DoorKey 6×6, state $(x{=}1, y{=}4, \text{direction}{=}3, \text{no key}, \text{door closed})$:
 
 ```
-index    = ((1 * 6 + 4) * 4 + 3) * 4 = 172
-features = [0 1 0 0 0 0 | 0 0 0 0 1 0 | 0 0 0 1 | 0 | 0]        (18 entries)
+index = ((1 * 6 + 4) * 4 + 3) * 4 = 172
 ```
 
 ### 5.3 Task stage
@@ -318,7 +309,7 @@ All MiniGrid agents share the loop above. An entry script only chooses the TD ta
 | `dqn_vanilla.py` | standard DQN | none |
 | `ddqn_baseline.py` | Double DQN | none |
 | `ddqn_reward_shaping.py` | Double DQN | `PENALTY` $= -1$ whenever the observation did not change |
-| `ddqn_learned_penalty.py` | Double DQN | `PENALTY` $\times$ score, with a learned score in $(0, 1)$ |
+| `ddqn_learned_penalty.py` | Double DQN | `PENALTY` $\times$ flag, with a learned flag that is 0 or 1 |
 
 **Two returns are logged for every episode.**
 
@@ -334,41 +325,41 @@ environment, but it can only detect transitions that change nothing at all.
 
 ## 8. The learned penalty
 
-`ddqn_learned_penalty.py` replaces the fixed rule by a network that decides, for every transition, how large the
-penalty should be. The code is in [`src/learned_penalty.py`](src/learned_penalty.py).
+`ddqn_learned_penalty.py` replaces the fixed rule by a network that decides, for every action in every state,
+whether the action is penalised. The code is in [`src/learned_penalty.py`](src/learned_penalty.py).
 
 ### 8.1 The penalty network
 
 `PenaltyNetwork` is a small multilayer perceptron:
 
 ```
-[ features(s) | one-hot(a) | features(s') ] -> Linear(32) -> ReLU -> Linear(32) -> ReLU -> Linear(1) = logit
+observation of s (112 / 196 / 304) -> Linear(32) -> ReLU -> Linear(32) -> ReLU -> Linear(number of actions) = one logit per action
 ```
 
-$$\text{penalty}(s, a, s') = \texttt{PENALTY} \cdot \sigma\big(\text{logit}(s, a, s')\big), \qquad \texttt{PENALTY} = -1$$
+The input is the observation vector the Q-network reads, with the same length and the same encoding. The action is
+not an input: every action has its own output ("head"), so the network answers for all actions of a state at once.
 
-The sigmoid $\sigma$ keeps the score in $(0, 1)$, so every penalty lies between 0 and $-1$.
+$$p(s, a) = \sigma\big(\text{logit}_a(s)\big) \in (0, 1), \qquad \text{flag}(s, a) = \operatorname{round}\big(p(s, a)\big) \in \{0, 1\}$$
 
-| Environment | Input length ($2 \cdot \text{state features} + \text{actions}$) |
-|---|---|
-| Empty 6×6 / 8×8 / 10×10 | 35 / 43 / 51 |
-| DoorKey 6×6 / 8×8 / 10×10 | 41 / 49 / 57 |
+$$\text{penalty}(s, a) = \texttt{PENALTY} \cdot \text{flag}(s, a), \qquad \texttt{PENALTY} = -1$$
+
+The flag is 1 when the sigmoid output is above 0.5 (a positive logit). Every penalty is therefore either 0 or $-1$.
 
 The weights start from Xavier-uniform values and the biases from zero. The starting logits are then scattered
-around 0, so the starting penalties are scattered around $-0.5$ and differ from transition to transition.
+around 0, so about half of the (state, action) pairs start with flag 1.
 
-Because the action is an input, the penalty belongs to an action taken in a state. `forward` into a wall,
-`pickup` with nothing in front and `toggle` with nothing in front all leave the state unchanged, but each gets its
-own penalty.
+The hidden layers are shared by all states and actions, so an update made for one pair also changes the flags of
+similar states, including ones the agent has not visited yet.
 
-Because the weights are shared, an update made for one transition also changes the penalty of similar
-transitions, including ones the agent has not tried yet. This is the reason for using a network instead of one
-separate weight per transition: rarely seen transitions still receive a sensible value.
+**Rounding and the gradient.** Rounding has a zero gradient everywhere, which alone would make the network
+untrainable. `probabilities_and_flags` therefore uses the straight-through estimator: the value passed on is the
+rounded flag, while the gradient is that of the sigmoid output $p(s, a)$.
 
 ### 8.2 How the penalty enters learning
 
-The replay buffer stores the **original** reward. When a batch is sampled, the penalty of each transition is
-computed again from the network as it is at that moment and added to the reward. A transition collected early in
+The replay buffer stores the **original** reward. When a batch is sampled, the penalty of each (state, action)
+pair is computed again from the network as it is at that moment and added to the reward. The agent's Q-values are
+learned from this shaped reward, and the agent acts on their argmax. A transition collected early in
 training is therefore always shaped by the current penalties, not by the ones that existed when it was collected.
 
 ### 8.3 How the penalty network is trained
@@ -394,7 +385,7 @@ replay batch, before the agent's own update:
 
    $$J = \mathbb{E}_s \left[ \sum_a \operatorname{softmax}\big(Q_{\theta'}(s, \cdot) / \tau\big)_a \; Q_{\text{true}}(s, a) \right]$$
 
-   The penalty network takes one Adam step (learning rate 0.005) that increases $J$.
+   The penalty network takes one Adam step (learning rate `PENALTY_LR` = 0.0001) that increases $J$.
 
 In words: a penalty is good if, after the agent learns from it, the agent prefers actions that the original reward
 rates highly.
@@ -405,9 +396,15 @@ almost nothing.
 
 ### 8.4 What is recorded
 
-The network keeps a list of every transition $(s, a, s')$ the agent has made. Every 1,000 steps, and once more after
-the last step, the score of each of them is saved together with how often it has been made
-(`penalty_history.npz`). The static penalty maps and the interactive page are drawn from this file.
+The training loop keeps a list of every transition $(s, a, s')$ the agent has made, with the observation of $s$.
+Every 1,000 steps, and once more after the last step, the network is evaluated on each of them: the sigmoid output
+of the head of action $a$ (`probabilities`) and the flag it rounds to (`scores`) are saved together with how often
+the transition has been made (`penalty_history.npz`). The static penalty maps and the interactive page are drawn
+from this file. $s'$ is recorded only so that the plots can tell what the action did (for example `forward` into a
+wall) and where the interactive page should move the agent; it is not an input of the network.
+
+`metrics.csv` also logs `penalised_share_stuck` and `penalised_share_move`: the share of the agent's recent steps
+with an unchanged (changed) observation whose flag was 1.
 
 ---
 
@@ -488,6 +485,7 @@ The three workflows in `.github/workflows/` are started by hand (`workflow_dispa
 | `grid_size` | 6x6, 8x8 or 10x10; applied to both environments | 6x6 |
 | `num_seeds` | seeds 1 … N are run | 3 |
 | `max_steps` | episode step limit; -1 keeps MiniGrid's own | -1 |
+| `interactive_page` | learned-penalty workflow only: also build the interactive page of every seed | unticked |
 
 Training length and exploration follow from the grid size inside `dqn_common.py`; they are not workflow inputs.
 
@@ -512,7 +510,7 @@ Training length and exploration follow from the grid size inside `dqn_common.py`
 | `reward_comparison/` | `plot_comparison.py`, `plot_state_action_freq.py` | original return, shaped return, goal rate and TD loss over training, per seed and as the mean over seeds; evaluation heat maps of visited cells and preferred actions |
 | `visualizing_q_values*/` | `plot_q_values.py` | $\max_a Q(s, a)$ of two agents for every cell, facing direction and task stage |
 | `action_freq/` | `plot_training_action_freq.py` | JSON report of the useless actions taken during training |
-| `learned_penalty/` | `plot_learned_penalty.py`, `plot_penalty_explorer.py` | penalty scores over training, the trained penalty of every action on the grid, and one interactive page per seed |
+| `learned_penalty/` | `plot_learned_penalty.py`, `plot_penalty_explorer.py` | the share of stuck and moving steps penalised over training, the trained flag of every action on the grid, and (only when the workflow's `interactive_page` box is ticked) one interactive page per seed |
 | run folder root | `statistical_analysis.py` (`run_experiments.yml` only) | paired Wilcoxon signed-rank test, reward shaping against the baseline |
 
 **Penalty maps** (`<env>_penalty_transitions_seed<k>[_stage].png`): one figure per task stage, with one panel per
@@ -539,11 +537,11 @@ Each training run writes a folder `results/<env_id>__<agent>__<seed>__<timestamp
 |---|---|
 | `config.json` | every setting of the run |
 | `episodes.csv` | one row per episode: step, original return, shaped return, length, goal reached, epsilon |
-| `metrics.csv` | one row per 1,000 steps: TD loss, mean and maximum Q-value, share of steps with an unchanged observation, mean penalty; for the learned penalty also the mean score on unchanged and on changed observations and the two training losses |
+| `metrics.csv` | one row per 1,000 steps: TD loss, mean and maximum Q-value, share of steps with an unchanged observation, mean penalty; for the learned penalty also the share of steps penalised on unchanged and on changed observations and the two training losses |
 | `q_net.pt` | the trained Q-network |
 | `state_action_counts*.npy` | how often each action was taken in each (cell, direction, stage): whole training, last half, last quarter |
 | `penalty_net.pt` | learned penalty only: the trained penalty network |
-| `penalty_history.npz` | learned penalty only: the score of every transition made, every 1,000 steps |
+| `penalty_history.npz` | learned penalty only: the sigmoid output and the flag of every (state, action) pair tried, every 1,000 steps |
 
 `results/` is not committed to the repository. The workflows commit only the `plots/` folder.
 

@@ -13,7 +13,7 @@ compare these agent types:
 | **Vanilla DQN** | `dqn_vanilla.py` | Standard DQN using the original TD target (`max_a Q_target`). Prone to Q-value overestimation. |
 | **DDQN Baseline** | `ddqn_baseline.py` | Double DQN — decouples action selection from evaluation to reduce overestimation. No reward shaping. |
 | **DDQN Reward-Shaped** | `ddqn_reward_shaping.py` | Same Double DQN with a fixed penalty (`-1.0`) when an action causes no observable state change (e.g., walking into a wall). |
-| **DDQN Learned Penalty** | `ddqn_learned_penalty.py` | Same Double DQN, but the penalty of every transition `(s, a, s')` comes from a small neural network trained on the true reward. |
+| **DDQN Learned Penalty** | `ddqn_learned_penalty.py` | Same Double DQN, but a small neural network trained on the true reward decides for every `(state, action)` pair whether it is penalised (`-1`) or not (`0`). |
 
 The penalties are a lightweight proxy for capability-aware learning: if an action
 is useless in a state, the agent should learn to avoid it there.
@@ -122,8 +122,8 @@ repeats those values.
 | Learning starts | After 2,000 random steps |
 | Train frequency | Every 10 environment steps |
 | Start epsilon | 1.0 (100% random) |
-| Penalty (reward shaping; cap of the learned penalty) | -1.0 |
-| Learned-penalty network | MLP on (s, a, s'), 2 hidden layers × 32 units, Xavier-uniform start |
+| Penalty (reward shaping; learned penalty when its flag is 1) | -1.0 |
+| Learned-penalty network | MLP on the Q-network's observation, 2 hidden layers × 32 units, one output per action, Xavier-uniform start |
 
 Three settings depend on the grid size:
 
@@ -141,13 +141,15 @@ The reward-shaped agent uses one fixed rule: `-1` when nothing changed. The lear
 agent replaces the rule by a small network:
 
 ```
-[features of s, one-hot action a, features of s'] → Linear(32) → ReLU → Linear(32) → ReLU → Linear(1)
-penalty(s, a, s') = -1 × sigmoid(output)          (always between 0 and -1)
+observation of s (the vector the Q-network reads) → Linear(32) → ReLU → Linear(32) → ReLU → Linear(number of actions)
+flag(s, a)    = round(sigmoid(output a))           (0 or 1; 1 when the sigmoid is above 0.5)
+penalty(s, a) = -1 × flag(s, a)                    (0 or -1)
 ```
 
-- A state is `(x, y, direction)`, plus `(key picked, door opened)` in DoorKey, encoded as one-hot vectors.
+- The state enters exactly as it enters the Q-network; the action is not an input, each action has its own output.
+- The agent learns from `reward + penalty` and acts greedily (argmax) on the Q-values learned from it.
 - The network is trained to maximise the **original** return, by a meta-gradient through one learning step of the agent.
-- Its weights are shared by all transitions, so rarely visited transitions still get a value.
+  Rounding has no gradient, so the gradient of the sigmoid is used in its place (straight-through estimator).
 
 Details: [TECHNICAL.md, section 8](TECHNICAL.md#8-the-learned-penalty).
 
@@ -172,7 +174,7 @@ Capabilities_In_Reinforcement_Learning/
 │   ├── plot_state_action_freq.py # Evaluation heatmaps: visited cells and preferred actions
 │   ├── plot_training_action_freq.py  # JSON report of the irrelevant actions taken during training
 │   ├── plot_q_values.py          # Draws the Q-values of two agents as heatmaps & a bar chart
-│   ├── plot_learned_penalty.py   # Learned-penalty curves and the trained penalty of each action on the grid
+│   ├── plot_learned_penalty.py   # Learned-penalty curves and the trained penalty flag of each action on the grid
 │   ├── plot_penalty_explorer.py  # Interactive HTML page: walk the agent, read the learned penalty of each action
 │   ├── penalty_explorer_template.html  # Template of that page
 │   ├── statistical_analysis.py   # Paired Wilcoxon test: reward shaping vs baseline across seeds
@@ -225,7 +227,7 @@ of seeds. The workflow trains all agents in parallel, draws the plots and commit
 | Workflow | Trains | Use it for |
 |---|---|---|
 | Run Experiments | baseline, reward shaping | the main comparison and the significance test |
-| Run Learned-Penalty Experiments | baseline, reward shaping, learned penalty | the learned penalty, its maps and interactive pages |
+| Run Learned-Penalty Experiments | baseline, reward shaping, learned penalty | the learned penalty and its maps; the interactive pages only when the `interactive_page` box is ticked |
 | Visualizing Q Values | baseline, reward shaping | Q-value heatmaps |
 
 ### Locally
@@ -260,12 +262,12 @@ results/MiniGrid-DoorKey-6x6-v0__ddqn_learned_penalty__1__1718300000/
 ├── q_net.pt              # Saved Q-network weights
 ├── state_action_counts*.npy   # How often each action was taken in each cell, direction and task stage
 ├── penalty_net.pt        # Learned penalty only: the trained penalty network
-└── penalty_history.npz   # Learned penalty only: the penalty of every transition made, every 1,000 steps
+└── penalty_history.npz   # Learned penalty only: sigmoid output and flag of every (state, action) tried, every 1,000 steps
 ```
 
 ### Learned-Penalty Plots
 - `<env>_penalty_transitions_seed<k>[_stage].png` — the trained penalty of every action on the grid, one panel per facing direction, one figure per task stage (DoorKey: `initial`, `key_picked`, `door_opened`).
-- `<env>_penalty_explorer_seed<k>.html` — interactive page. Open it in a browser: walk the agent from its start state, read the penalty of each action in its current state, and move through training with the episode slider.
+- `<env>_penalty_explorer_seed<k>.html` — interactive page. Open it in a browser: walk the agent from its start state, read the sigmoid output, the flag and the penalty (0 or -1) of each action in its current state, and move through training with the episode slider.
 
 ---
 

@@ -1,11 +1,11 @@
 name: Run Learned-Penalty Experiments (MiniGrid, 200k Steps)
 
 # Tests the second layer of the action-masking pipeline on simple MiniGrid environments:
-# a small MLP (two hidden layers) gives every transition (s, a, s') a learned score, and the score is the
-# reward-shaping penalty (ddqn_learned_penalty) instead of the hand-written stuck penalty (ddqn_reward_shaping).
-# Every penalty lies between 0 and PENALTY (-1); the MLP starts from Xavier-uniform weights and is trained to maximise
-# the TRUE episodic reward by a meta-gradient through the agent's TD step.  A state is the full state of the
-# environment: (x, y, direction), and in DoorKey also (key picked, door opened).
+# a small MLP (two hidden layers) reads the state as the same observation vector the Q-network reads and has one
+# output per action; each output goes through a sigmoid and is rounded to a flag, 0 or 1.  The penalty of a
+# (state, action) pair is PENALTY (-1) times its flag (ddqn_learned_penalty), instead of the hand-written stuck
+# penalty (ddqn_reward_shaping).  The MLP starts from Xavier-uniform weights and is trained to maximise the TRUE
+# episodic reward by a meta-gradient through the agent's TD step.
 # PENALTY and the PENALTY_* settings are constants of src/dqn_common.py.  Baseline, manual-penalty and
 # learned-penalty agents run on the same seeds and are plotted together.
 
@@ -29,6 +29,11 @@ on:
         description: 'Max steps per episode (-1 = env default)'
         required: false
         default: '-1'
+      interactive_page:
+        description: 'Also build the interactive penalty page (one HTML file of a few MB per seed). Leave unticked for quick runs.'
+        required: false
+        default: false
+        type: boolean
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -151,12 +156,15 @@ jobs:
             # Navigation heat maps (one column per agent, LP-DDQN included) and the irrelevant-action report
             python src/plot_state_action_freq.py --env-id $env --plots-dir "${PLOTS_DIR}/reward_comparison"
             python src/plot_training_action_freq.py --env-id $env --plots-dir "${PLOTS_DIR}/action_freq"
-            # The learned penalty itself: stuck-vs-moving curves and the trained penalty of each action drawn on the grid
+            # The learned penalty itself: the share of stuck and moving steps it penalises, and the trained flag of each action drawn on the grid
             # (one panel per facing direction of the agent; DoorKey: one map per task stage: start, key picked up, door opened)
             python src/plot_learned_penalty.py --env-id $env --plots-dir "${PLOTS_DIR}/learned_penalty"
             # One interactive HTML page per seed: walk the agent through the grid and read the penalty of each action at
             # its state, for any training episode, next to the original and shaped returns.  Open the file in a browser.
-            python src/plot_penalty_explorer.py --env-id $env --plots-dir "${PLOTS_DIR}/learned_penalty"
+            # Built only when the "interactive_page" box of the run form is ticked.
+            if [ "${{ github.event.inputs.interactive_page }}" = "true" ]; then
+              python src/plot_penalty_explorer.py --env-id $env --plots-dir "${PLOTS_DIR}/learned_penalty"
+            fi
           done
 
       - name: Commit and Push Plots
