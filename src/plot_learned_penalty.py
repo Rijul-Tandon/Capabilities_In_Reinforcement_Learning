@@ -1,6 +1,6 @@
-"""What the learned penalty table learned: its scores on stuck and moving transitions over training, the stuck rate
-and episode length of all agents, and the trained table drawn on the grid as one mark per transition.
-plot_penalty_explorer.py shows the same table interactively, for every training step."""
+"""What the penalty MLP learned: its scores on stuck and moving transitions over training, the stuck rate and episode
+length of all agents, and the trained penalties drawn on the grid: one mark per action, one panel per facing direction.
+plot_penalty_explorer.py shows the same penalties interactively, for every training episode."""
 
 import argparse
 import csv
@@ -12,9 +12,8 @@ matplotlib.use("Agg")       # draw straight to files; no window is opened
 import matplotlib.patheffects as path_effects
 import matplotlib.pyplot as plt
 import numpy as np
-import torch
 
-from dqn_common import make_env
+from dqn_common import action_names, make_env
 from learned_penalty import DiscreteStateSpace
 
 # experiment name, legend label, colour (the same colours as plot_comparison.py)
@@ -24,6 +23,7 @@ AGENTS = [
     ("ddqn_learned_penalty", "LP-DDQN (learned penalty)", "#2ca02c"),
 ]
 DIRECTION_OFFSETS = {0: (1, 0), 1: (0, 1), 2: (-1, 0), 3: (0, -1)}      # (dx, dy) of one step forward; y grows downwards
+DIRECTION_NAMES = ["East", "South", "West", "North"]                    # MiniGrid directions 0..3
 
 SCORE_LABEL = "penalty score  (penalty = scale × score)"
 
@@ -189,40 +189,21 @@ def read_grid_layout(env_id, seed, action_set):
     return space, walls, marks
 
 
-def load_score_table(head_path, num_states):
-    """The trained table as a (num_states, num_states) array: score[s, s'] = sigmoid(logit), NaN for a transition the agent never made."""
-    saved_head = torch.load(head_path, map_location="cpu")      # the state dict of TransitionPenaltyHead
-    if "transition_states" not in saved_head:
-        return None         # a run saved before the table was limited to the observed transitions
-    score_table = np.full((num_states, num_states), np.nan)
-    transition_states = saved_head["transition_states"].numpy()     # (num_slots, 2): s and s' of every slot, -1 if unused
-    scores = torch.sigmoid(saved_head["transition_logits"] + saved_head["bias"][0]).numpy()     # (num_slots,)
-    used_slots = transition_states[:, 0] >= 0
-    score_table[transition_states[used_slots, 0], transition_states[used_slots, 1]] = scores[used_slots]
-    return score_table
-
-
-def penalty_maps(score_table, space, walls, has_key, door_open):
-    """The scores of staying in place and of moving forward from every cell, in one task stage (has_key, door_open):
-    for each, four (W, H) maps, one per facing direction.  NaN for walls and for transitions the agent never made."""
-    width, height = space.width, space.height
-    stay_maps, move_maps = [], []
-    for direction in range(4):
-        step_x, step_y = DIRECTION_OFFSETS[direction]
-        stay_scores = np.full((width, height), np.nan)
-        move_scores = np.full((width, height), np.nan)
-        for x in range(width):
-            for y in range(height):
-                if walls[x, y]:
-                    continue
-                state = space.index(x, y, direction, has_key, door_open)
-                stay_scores[x, y] = score_table[state, state]
-                ahead_x, ahead_y = x + step_x, y + step_y
-                if 0 <= ahead_x < width and 0 <= ahead_y < height and not walls[ahead_x, ahead_y]:
-                    move_scores[x, y] = score_table[state, space.index(ahead_x, ahead_y, direction, has_key, door_open)]
-        stay_maps.append(stay_scores)
-        move_maps.append(move_scores)
-    return {"stay": stay_maps, "forward": move_maps}
+def load_final_scores(run_dir):
+    """The trained penalty score of every transition the agent made: {(state index, action): (score, next state index)}.
+    None if the run has no history of (s, a, s') transitions."""
+    history_path = run_dir / "penalty_history.npz"
+    if not history_path.exists():
+        return None
+    history = np.load(history_path)
+    if "transitions" not in history.files:
+        return None         # a run of the earlier version, which kept a table over (s, s') without the action
+    final_scores = history["scores"][-1]        # the last snapshot is taken after the last training step
+    scores = {}
+    # with a fixed layout an action has one outcome, so (s, a) identifies the transition (s, a, s')
+    for (state, action, next_state), score in zip(history["transitions"], final_scores):
+        scores[(int(state), int(action))] = (float(score), int(next_state))
+    return scores
 
 
 def draw_layout(ax, walls, marks):
@@ -233,7 +214,7 @@ def draw_layout(ax, walls, marks):
             if walls[x, y]:
                 ax.add_patch(plt.Rectangle((x - 0.5, y - 0.5), 1, 1, color="#333333"))
     for (x, y), mark in marks.items():
-        ax.text(x + 0.33, y - 0.33, mark, color="white", fontsize=9, fontweight="bold", ha="center", va="center",
+        ax.text(x - 0.36, y - 0.36, mark, color="white", fontsize=8, fontweight="bold", ha="center", va="center",
                 path_effects=[path_effects.withStroke(linewidth=2, foreground="black")])
     ax.set_xlim(-0.5, width - 0.5)
     ax.set_ylim(height - 0.5, -0.5)         # reversed limits: y grows downwards, as in MiniGrid
@@ -244,58 +225,76 @@ def draw_layout(ax, walls, marks):
     ax.tick_params(which="both", bottom=False, left=False, labelbottom=False, labelleft=False)
 
 
-def plot_transition_map(env_id, run_title, file_tag, maps, walls, marks, plots_dir, subtitle):
-    """One grid: a disc per cell for s -> s and one arrow per direction for the move to the next cell, coloured by score."""
+# Outline of the mark of each action, as (distance along the facing direction, distance across it) from the cell centre.
+# Across is positive on the agent's right-hand side.
+MARK_SHAPES = {
+    "forward": [(0.19, -0.04), (0.33, -0.04), (0.33, -0.10), (0.47, 0.0), (0.33, 0.10), (0.33, 0.04), (0.19, 0.04)],  # arrow ahead
+    "forward blocked": [(0.30, -0.13), (0.38, -0.13), (0.38, 0.13), (0.30, 0.13)],                                 # bar across the way
+    "left": [(-0.10, -0.24), (0.0, -0.42), (0.10, -0.24)],                                                         # triangle on the left
+    "right": [(-0.10, 0.24), (0.0, 0.42), (0.10, 0.24)],                                                           # triangle on the right
+    "pickup": [(-0.21, 0.0), (-0.32, 0.11), (-0.43, 0.0), (-0.32, -0.11)],                                         # diamond behind
+    "toggle": [(-0.10, -0.10), (0.10, -0.10), (0.10, 0.10), (-0.10, 0.10)],                                        # square in the centre
+}
+
+
+def plot_transition_map(env_id, run_title, file_tag, scores, agent_action_names, space, walls, marks, has_key, door_open, plots_dir, subtitle):
+    """One figure for one task stage (has_key, door_open): a panel per facing direction of the agent, and in every cell
+    one mark per action the agent took from that state, coloured by its penalty score.  Nothing is averaged."""
     width, height = walls.shape
     colour_map = plt.get_cmap("Reds")
-    stay_maps = np.stack(maps["stay"])      # (4, W, H): one map per facing direction
-    move_maps = maps["forward"]
+    panel_size = max(4.5, 0.62 * width)         # inches; grows with the grid so that the marks stay readable
+    fig, axes = plt.subplots(2, 2, figsize=(2 * panel_size + 1.6, 2 * panel_size + 1.5))
 
-    fig, ax = plt.subplots(figsize=(0.95 * width + 2.4, 0.95 * height + 1.4))
-    draw_layout(ax, walls, marks)
-    for x in range(width):
-        for y in range(height):
-            if walls[x, y]:
-                continue
-            # no disc if the agent never stayed in place in this cell, in any facing direction
-            if np.isfinite(stay_maps[:, x, y]).any():
-                stay_score = np.nanmean(stay_maps[:, x, y])     # mean over the facing directions
-                ax.add_patch(plt.Circle((x, y), 0.17, color=colour_map(stay_score), ec="#555555", lw=0.5, zorder=3))
-            for direction in range(4):
-                move_score = move_maps[direction][x, y]
-                if not np.isfinite(move_score):
+    for direction, ax in enumerate(axes.flat):
+        draw_layout(ax, walls, marks)
+        ax.set_title(f"agent facing {DIRECTION_NAMES[direction]}", fontsize=10, fontweight="bold")
+        facing_x, facing_y = DIRECTION_OFFSETS[direction]
+        for x in range(width):
+            for y in range(height):
+                if walls[x, y]:
                     continue
-                step_x, step_y = DIRECTION_OFFSETS[direction]
-                ax.annotate("", xy=(x + 0.47 * step_x, y + 0.47 * step_y), xytext=(x + 0.2 * step_x, y + 0.2 * step_y),
-                            arrowprops=dict(arrowstyle="-|>", color=colour_map(move_score), lw=1.8, mutation_scale=9, shrinkA=0, shrinkB=0),
-                            zorder=4)
-    colour_bar = fig.colorbar(plt.cm.ScalarMappable(cmap=colour_map, norm=plt.Normalize(0, 1)), ax=ax, fraction=0.045, pad=0.03)
+                state = space.index(x, y, direction, has_key, door_open)
+                for action, action_name in enumerate(agent_action_names):
+                    if (state, action) not in scores:
+                        continue                # the agent never took this action in this state
+                    score, next_state = scores[(state, action)]
+                    mark = action_name
+                    # "forward" that did not leave the cell: the way was blocked
+                    if action_name == "forward" and space.decode(next_state)[:2] == (x, y):
+                        mark = "forward blocked"
+                    if mark not in MARK_SHAPES:
+                        continue                # "drop" and "done" of the full action set have no mark
+                    corners = [(x + along * facing_x - across * facing_y, y + along * facing_y + across * facing_x)
+                               for along, across in MARK_SHAPES[mark]]
+                    ax.add_patch(plt.Polygon(corners, color=colour_map(score), ec="#555555", lw=0.5, zorder=3))
+
+    fig.subplots_adjust(left=0.02, right=0.90, bottom=0.05, top=0.90, wspace=0.04, hspace=0.10)
+    colour_bar = fig.colorbar(plt.cm.ScalarMappable(cmap=colour_map, norm=plt.Normalize(0, 1)), cax=fig.add_axes([0.92, 0.25, 0.018, 0.45]))
     colour_bar.set_label(SCORE_LABEL, fontsize=9)
-    ax.set_title(f"{env_id} — learned penalty per transition, {run_title}\n"
-                 f"disc = stay in place (mean over facing directions);  arrow = move one cell that way\n{subtitle}",
-                 fontsize=9.5, fontweight="bold")
-    fig.text(0.42, 0.01, "S = Start   G = Goal   K = Key   D = Door   dark = wall   nothing drawn = the agent never made that transition",
-             ha="center", va="bottom", fontsize=8, color="#444444")
-    fig.savefig(plots_dir / f"{env_id}_penalty_transitions_{file_tag}.png", dpi=170, bbox_inches="tight")
+    fig.suptitle(f"{env_id}\nlearned penalty of each action, {run_title}\n{subtitle}", fontsize=11, fontweight="bold")
+    fig.text(0.46, 0.012, "arrow = forward   bar = forward, blocked   triangle = turn to that side   diamond = pickup   square = toggle\n"
+                          "S = Start   G = Goal   K = Key   D = Door   dark = wall   nothing drawn = the agent never took that action there",
+             ha="center", va="bottom", fontsize=8.5, color="#444444")
+    fig.savefig(plots_dir / f"{env_id}_penalty_transitions_{file_tag}.png", dpi=150, bbox_inches="tight")
     plt.close(fig)
 
 
 def plot_transition_maps(env_id, learned_runs, plots_dir):
-    """One transition map per learned-penalty run; DoorKey gets one per task stage."""
+    """One transition map per learned-penalty run; DoorKey gets one per task stage.  Each map has a panel per facing direction."""
     for seed, run in sorted(learned_runs.items()):
-        # the grid layout this run was trained on, and its state space
-        space, walls, marks = read_grid_layout(env_id, seed, run["config"].get("action_set", "task"))
+        # the grid layout this run was trained on, its state space and the names of the agent's actions
+        action_set = run["config"].get("action_set", "task")
+        space, walls, marks = read_grid_layout(env_id, seed, action_set)
 
-        # the trained table
-        head_path = run["run_dir"] / "penalty_net.pt"
-        if not head_path.exists():
+        # the trained penalty of every transition the agent made
+        scores = load_final_scores(run["run_dir"])
+        if scores is None:
+            print(f"[plot_learned_penalty] {run['run_dir'].name}: no penalty history of (s, a, s') transitions; skipped")
             continue
-        score_table = load_score_table(head_path, space.size)
-        if score_table is None:
-            print(f"[plot_learned_penalty] {run['run_dir'].name}: penalty_net.pt does not match the current table format; skipped")
-            continue
+        num_actions = 1 + max(action for _, action in scores)
+        agent_action_names = action_names(env_id, action_set, num_actions)
 
-        # DoorKey has three task stages and the table holds separate transitions for each: one map per stage.
+        # DoorKey has three task stages and the transitions of each are separate: one map per stage.
         # (file suffix, text for the title, key picked, door opened)
         if space.with_key_door:
             stages = [("_initial", ", before the key is picked up", False, False),
@@ -303,10 +302,10 @@ def plot_transition_maps(env_id, learned_runs, plots_dir):
                       ("_door_opened", ", door opened", True, True)]
         else:
             stages = [("", "", False, False)]
-        subtitle = f"{int(np.isfinite(score_table).sum())} transitions made by the agent in all"
+        subtitle = f"{len(scores)} transitions (s, a, s') made by the agent in all"
         for stage_suffix, stage_title, has_key, door_open in stages:
-            maps = penalty_maps(score_table, space, walls, has_key, door_open)
-            plot_transition_map(env_id, f"seed {seed}{stage_title}", f"seed{seed}{stage_suffix}", maps, walls, marks, plots_dir, subtitle)
+            plot_transition_map(env_id, f"seed {seed}{stage_title}", f"seed{seed}{stage_suffix}", scores, agent_action_names,
+                                space, walls, marks, has_key, door_open, plots_dir, subtitle)
 
 
 def main():

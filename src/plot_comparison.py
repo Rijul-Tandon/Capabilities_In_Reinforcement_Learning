@@ -258,9 +258,9 @@ def plot_metric(runs_by_exp, env_id, output_path, rolling_window, metric, title_
     print(f"Saved {'mean ' if mean_over_seeds else ''}publication plot → {output_path}")
 
 
-def plot_all_metrics(runs_by_exp, env_id, output_prefix, rolling_window, title_suffix, mean_over_seeds, metrics):
-    """One figure per metric in `metrics`: <output_prefix>_episodic_return.png, _shaped_return.png, _goal_reach.png, _td_loss.png."""
-    for metric in metrics:
+def plot_all_metrics(runs_by_exp, env_id, output_prefix, rolling_window, title_suffix, mean_over_seeds):
+    """One figure per metric: <output_prefix>_episodic_return.png, _shaped_return.png, _goal_reach.png and _td_loss.png."""
+    for metric in METRICS:
         file_ending = METRICS[metric][3]
         plot_metric(runs_by_exp, env_id, Path(f"{output_prefix}_{file_ending}.png"), rolling_window, metric, title_suffix, mean_over_seeds)
 
@@ -288,8 +288,6 @@ def main():
     parser.add_argument("--results-dir", type=str, default="results")
     parser.add_argument("--plots-dir", type=str, default="plots/reward_comparison")
     parser.add_argument("--rolling-window", type=int, default=20)
-    parser.add_argument("--metrics", nargs="+", choices=list(METRICS), default=list(METRICS),
-                        help="Which figures to draw; 'episodic_return' alone gives only the original-reward curves.")
     parser.add_argument("--exp-name-contains", action="append", default=[],
                         help="Only plot runs whose experiment name contains this value. May be repeated.")
     parser.add_argument("--combine-all-runs", action="store_true",
@@ -330,7 +328,7 @@ def main():
 
     if args.combine_all_runs:
         plot_all_metrics(runs_by_exp, args.env_id, f"{file_prefix}_combined_comparison", args.rolling_window,
-                         " | Combined Transfer Comparison", mean_over_seeds=False, metrics=args.metrics)
+                         " | Combined Transfer Comparison", mean_over_seeds=False)
         return
 
     if args.decay_comparison or any("_decay_" in exp_name for exp_name in runs_by_exp):
@@ -345,28 +343,28 @@ def main():
             best_of_both = {}
             if seed_baseline_runs:
                 plot_all_metrics(seed_baseline_runs, args.env_id, f"{file_prefix}_decay_comparison_baseline_seed{seed}",
-                                 args.rolling_window, f" | Baseline DDQN (Seed {seed})", mean_over_seeds=False, metrics=args.metrics)
+                                 args.rolling_window, f" | Baseline DDQN (Seed {seed})", mean_over_seeds=False)
                 best_baseline = best_experiment(seed_baseline_runs)
                 if best_baseline is not None:
                     best_of_both[best_baseline] = seed_baseline_runs[best_baseline]
             if seed_shaped_runs:
                 plot_all_metrics(seed_shaped_runs, args.env_id, f"{file_prefix}_decay_comparison_reward_shaping_seed{seed}",
-                                 args.rolling_window, f" | Reward Shaped DDQN (Seed {seed})", mean_over_seeds=False, metrics=args.metrics)
+                                 args.rolling_window, f" | Reward Shaped DDQN (Seed {seed})", mean_over_seeds=False)
                 best_shaped = best_experiment(seed_shaped_runs)
                 if best_shaped is not None:
                     best_of_both[best_shaped] = seed_shaped_runs[best_shaped]
             if best_of_both:
                 plot_all_metrics(best_of_both, args.env_id, f"{file_prefix}_decay_comparison_best_of_both_seed{seed}",
-                                 args.rolling_window, f" | Best Baseline vs Best Shaped (Seed {seed})", mean_over_seeds=False, metrics=args.metrics)
+                                 args.rolling_window, f" | Best Baseline vs Best Shaped (Seed {seed})", mean_over_seeds=False)
         return
 
     print(f"Found DQN seeds: {seeds} for {args.env_id}")
     for seed in seeds:
         plot_all_metrics(select_seed(runs_by_exp, seed), args.env_id, f"{file_prefix}_comparison_seed{seed}",
-                         args.rolling_window, f" | Seed {seed}", mean_over_seeds=False, metrics=args.metrics)
+                         args.rolling_window, f" | Seed {seed}", mean_over_seeds=False)
     print(f"Generating mean aggregated comparison plots across all {len(seeds)} seeds for {args.env_id} ...")
     plot_all_metrics(runs_by_exp, args.env_id, f"{file_prefix}_mean", args.rolling_window,
-                     f" | Mean Across {len(seeds)} Seeds", mean_over_seeds=True, metrics=args.metrics)
+                     f" | Mean Across {len(seeds)} Seeds", mean_over_seeds=True)
 
 
 if __name__ == "__main__":

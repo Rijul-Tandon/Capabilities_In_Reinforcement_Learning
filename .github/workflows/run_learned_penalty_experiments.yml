@@ -1,11 +1,11 @@
 name: Run Learned-Penalty Experiments (MiniGrid, 200k Steps)
 
 # Tests the second layer of the action-masking pipeline on simple MiniGrid environments:
-# a table holds one learned score for every state transition the agent has made, and the score is the
-# reward-shaping penalty (ddqn_learned_penalty) instead of the hand-written stuck penalty
-# (ddqn_reward_shaping).  Every penalty starts at PENALTY_START (-0.001) and can grow up to PENALTY (-1); the table
-# is trained to maximise the TRUE episodic reward by a meta-gradient through the agent's TD step.  A state of the
-# table is the full state of the environment: (x, y, direction), and in DoorKey also (key picked, door opened).
+# a small MLP (two hidden layers) gives every transition (s, a, s') a learned score, and the score is the
+# reward-shaping penalty (ddqn_learned_penalty) instead of the hand-written stuck penalty (ddqn_reward_shaping).
+# Every penalty lies between 0 and PENALTY (-1); the MLP starts from Xavier-uniform weights and is trained to maximise
+# the TRUE episodic reward by a meta-gradient through the agent's TD step.  A state is the full state of the
+# environment: (x, y, direction), and in DoorKey also (key picked, door opened).
 # PENALTY and the PENALTY_* settings are constants of src/dqn_common.py.  Baseline, manual-penalty and
 # learned-penalty agents run on the same seeds and are plotted together.
 
@@ -143,8 +143,6 @@ jobs:
             echo "Generating all plots for $env in $PLOTS_DIR..."
             # Learning curves: baseline vs manual penalty vs learned penalty on the same axes
             python src/plot_comparison.py --env-id $env --plots-dir "${PLOTS_DIR}/reward_comparison"
-            # Episode return on the original environment reward only (no penalty), per seed and as the mean over seeds
-            python src/plot_comparison.py --env-id $env --plots-dir "${PLOTS_DIR}/original_reward_comparison" --metrics episodic_return
             # Q-values of the agents, once per shaped agent (the script writes fixed file names, hence two folders)
             python src/plot_q_values.py --env-id $env --plots-dir "${PLOTS_DIR}/visualizing_q_values_manual_penalty" \
               --compare ddqn_baseline ddqn_reward_shaping --label-a "Baseline DDQN" --label-b "RS-DDQN"
@@ -153,11 +151,11 @@ jobs:
             # Navigation heat maps (one column per agent, LP-DDQN included) and the irrelevant-action report
             python src/plot_state_action_freq.py --env-id $env --plots-dir "${PLOTS_DIR}/reward_comparison"
             python src/plot_training_action_freq.py --env-id $env --plots-dir "${PLOTS_DIR}/action_freq"
-            # The learned penalty itself: stuck-vs-moving curves and the trained table drawn on the grid
-            # (DoorKey: one map per task stage: start, key picked up, door opened)
+            # The learned penalty itself: stuck-vs-moving curves and the trained penalty of each action drawn on the grid
+            # (one panel per facing direction of the agent; DoorKey: one map per task stage: start, key picked up, door opened)
             python src/plot_learned_penalty.py --env-id $env --plots-dir "${PLOTS_DIR}/learned_penalty"
-            # One interactive HTML page per seed: the penalty of every transition at every training step, next to the
-            # original and shaped episode returns.  Download the file and open it in a browser.
+            # One interactive HTML page per seed: walk the agent through the grid and read the penalty of each action at
+            # its state, for any training episode, next to the original and shaped returns.  Open the file in a browser.
             python src/plot_penalty_explorer.py --env-id $env --plots-dir "${PLOTS_DIR}/learned_penalty"
           done
 
