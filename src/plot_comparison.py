@@ -19,6 +19,7 @@ AGENT_COLORS = {
     "ddqn_vqvae_masked":     "#ff7f0e",  # orange
     "ddqn_reward_shaping":   "#ff7f0e",  # orange
     "ddqn_learned_penalty":  "#2ca02c",  # green
+    "ddqn_learned_penalty_transition": "#9467bd",  # purple
     "dqn_baseline":          "#1f77b4",  # blue
     "dqn_reward_shaping":    "#ff7f0e",  # orange
     "dqn_vqvae_masked":      "#ff7f0e",  # orange
@@ -143,7 +144,9 @@ def legend_label(exp_name):
     elif "dqn_vqvae_masked" in label:
         label = label.replace("dqn_vqvae_masked", "RS-DQN (VQ-VAE Masked)")
     if "learned_penalty" in label:
-        label = label.replace("ddqn_learned_penalty", "LP-DDQN (learned penalty)")
+        # the longer name first, because it contains the shorter one
+        label = label.replace("ddqn_learned_penalty_transition", "LP-DDQN (input s, s', s - s')")
+        label = label.replace("ddqn_learned_penalty", "LP-DDQN (input s)")
     if "reward_shaping" in label:
         label = label.replace("ddqn_reward_shaping", "RS-DDQN").replace("dqn_reward_shaping", "RS-DDQN")
     elif "baseline" in label:

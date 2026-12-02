@@ -10,7 +10,9 @@ import numpy as np
 from dqn_common import action_names, make_env
 
 # (key in the report, label)
-AGENTS = [("baseline", "Baseline DDQN"), ("rs_ddqn", "RS-DDQN"), ("lp_ddqn", "LP-DDQN")]
+# lp_ddqn: the penalty MLP reads s; lp_transition_ddqn: it reads s, s' and s - s'
+AGENTS = [("baseline", "Baseline DDQN"), ("rs_ddqn", "RS-DDQN"), ("lp_ddqn", "LP-DDQN (input s)"),
+          ("lp_transition_ddqn", "LP-DDQN (input s, s', s - s')")]
 # (name in the report, suffix of the counts file)
 TIME_WINDOWS = [("full_training", ""), ("last_50_pct", "_last_half"), ("last_25_pct", "_last_quarter")]
 # (name in the report, index on the stage axis of the counts; None = all stages summed)
@@ -102,8 +104,9 @@ def build_analysis_report(env_id, results_dir, action_set):
     baseline_runs = find_run_dirs(results_dir, env_id, "ddqn_baseline") or find_run_dirs(results_dir, env_id, "dqn_baseline")
     shaped_runs = find_run_dirs(results_dir, env_id, "ddqn_reward_shaping") or find_run_dirs(results_dir, env_id, "dqn_reward_shaping")
     learned_runs = find_run_dirs(results_dir, env_id, "ddqn_learned_penalty")
-    run_dirs = {"baseline": baseline_runs, "rs_ddqn": shaped_runs, "lp_ddqn": learned_runs}
-    seeds = sorted(set(baseline_runs) | set(shaped_runs) | set(learned_runs))
+    transition_runs = find_run_dirs(results_dir, env_id, "ddqn_learned_penalty_transition")
+    run_dirs = {"baseline": baseline_runs, "rs_ddqn": shaped_runs, "lp_ddqn": learned_runs, "lp_transition_ddqn": transition_runs}
+    seeds = sorted(set(baseline_runs) | set(shaped_runs) | set(learned_runs) | set(transition_runs))
     if not seeds:
         return None
 
@@ -181,7 +184,7 @@ def build_analysis_report(env_id, results_dir, action_set):
                 stage_summary[agent_label] = agent_summary
                 mean_pct_irrelevant[agent_key] = float(np.mean([percentages["pct_irrelevant"] for percentages in percentages_of_seeds]))
 
-            for agent_key in ("rs_ddqn", "lp_ddqn"):
+            for agent_key in ("rs_ddqn", "lp_ddqn", "lp_transition_ddqn"):
                 if "baseline" in mean_pct_irrelevant and agent_key in mean_pct_irrelevant:
                     # absolute: baseline % minus agent %, in percentage points; relative: that reduction as a share of the baseline %
                     reduction = mean_pct_irrelevant["baseline"] - mean_pct_irrelevant[agent_key]
@@ -232,7 +235,8 @@ if __name__ == "__main__":
                           f"(wall: {agent_summary['mean_pct_wall_bumps']:.1f}%, "
                           f"pickup: {agent_summary['mean_pct_suboptimal_pickups']:.1f}%, "
                           f"drop: {agent_summary['mean_pct_suboptimal_drops']:.1f}%)")
-            for improvement_key, agent_label in (("rs_ddqn_improvement", "RS-DDQN"), ("lp_ddqn_improvement", "LP-DDQN")):
+            for improvement_key, agent_label in (("rs_ddqn_improvement", "RS-DDQN"), ("lp_ddqn_improvement", "LP-DDQN (input s)"),
+                                                 ("lp_transition_ddqn_improvement", "LP-DDQN (input s, s', s - s')")):
                 if improvement_key in stage_summary:
                     improvement = stage_summary[improvement_key]
                     print(f"    → {agent_label} Improvement: {improvement['absolute_reduction_pct_points']:.1f} pp "

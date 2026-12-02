@@ -20,7 +20,8 @@ from learned_penalty import DiscreteStateSpace
 AGENTS = [
     ("ddqn_baseline", "Baseline DDQN", "#1f77b4"),
     ("ddqn_reward_shaping", "RS-DDQN (manual penalty)", "#ff7f0e"),
-    ("ddqn_learned_penalty", "LP-DDQN (learned penalty)", "#2ca02c"),
+    ("ddqn_learned_penalty", "LP-DDQN (input s)", "#2ca02c"),
+    ("ddqn_learned_penalty_transition", "LP-DDQN (input s, s', s - s')", "#9467bd"),
 ]
 DIRECTION_OFFSETS = {0: (1, 0), 1: (0, 1), 2: (-1, 0), 3: (0, -1)}      # (dx, dy) of one step forward; y grows downwards
 DIRECTION_NAMES = ["East", "South", "West", "North"]                    # MiniGrid directions 0..3
@@ -118,7 +119,8 @@ def plot_curve_over_seeds(ax, runs, log_name, column, bin_edges, colour, label):
     return True
 
 
-def plot_training_curves(env_id, runs_by_agent, plots_dir, num_bins):
+def plot_training_curves(env_id, runs_by_agent, learned_runs, learned_label, plots_dir, num_bins):
+    """learned_runs: the runs of the learned-penalty agent whose penalties are plotted; learned_label: its legend label."""
     last_step = 0
     for runs in runs_by_agent.values():
         for run in runs.values():
@@ -131,14 +133,13 @@ def plot_training_curves(env_id, runs_by_agent, plots_dir, num_bins):
     bin_edges = np.linspace(0, last_step + 1, num_bins + 1)     # + 1 so that the last logged step falls inside the last bin
 
     # What the network penalises: the share of the agent's stuck steps, and of its moving steps, that had flag 1
-    learned_runs = runs_by_agent["ddqn_learned_penalty"]
     if learned_runs:
         fig, ax = plt.subplots(figsize=(7, 4))
         plot_curve_over_seeds(ax, learned_runs, "metrics", "penalised_share_stuck", bin_edges, "#d62728", "stuck steps (observation unchanged)")
         plot_curve_over_seeds(ax, learned_runs, "metrics", "penalised_share_move", bin_edges, "#2ca02c", "moving steps")
         ax.set_ylim(-0.02, 1.02)
         ax.legend(loc="best", fontsize=9)
-        style_axes(ax, "Training step", "share of the steps penalised (flag = 1)", f"Learned penalty: which steps it penalises\n{env_id}")
+        style_axes(ax, "Training step", "share of the steps penalised (flag = 1)", f"{learned_label}: which steps it penalises\n{env_id}")
         fig.tight_layout()
         fig.savefig(plots_dir / "learned_penalty_penalised_share.png", dpi=150, bbox_inches="tight")
         plt.close(fig)
@@ -286,7 +287,7 @@ def plot_transition_map(env_id, run_title, file_tag, scores, agent_action_names,
     plt.close(fig)
 
 
-def plot_transition_maps(env_id, learned_runs, plots_dir):
+def plot_transition_maps(env_id, learned_runs, learned_label, plots_dir):
     """One transition map per learned-penalty run; DoorKey gets one per task stage.  Each map has a panel per facing direction."""
     for seed, run in sorted(learned_runs.items()):
         # the grid layout this run was trained on, its state space and the names of the agent's actions
@@ -310,7 +311,7 @@ def plot_transition_maps(env_id, learned_runs, plots_dir):
         else:
             stages = [("", "", False, False)]
         num_penalised = sum(flag for _, flag, _ in scores.values())
-        subtitle = f"{num_penalised} of the {len(scores)} (state, action) pairs the agent tried are penalised"
+        subtitle = f"{learned_label}: {num_penalised} of the {len(scores)} (state, action) pairs the agent tried are penalised"
         for stage_suffix, stage_title, has_key, door_open in stages:
             plot_transition_map(env_id, f"seed {seed}{stage_title}", f"seed{seed}{stage_suffix}", scores, agent_action_names,
                                 space, walls, marks, has_key, door_open, plots_dir, subtitle)
@@ -321,6 +322,8 @@ def main():
     parser.add_argument("--env-id", type=str, required=True)
     parser.add_argument("--results-dir", type=str, default="results")
     parser.add_argument("--plots-dir", type=str, default="plots/learned_penalty")
+    # the learned-penalty agent whose penalties are drawn: ddqn_learned_penalty or ddqn_learned_penalty_transition
+    parser.add_argument("--exp-name", type=str, default="ddqn_learned_penalty")
     parser.add_argument("--bins", type=int, default=40, help="number of training-progress bins for the curves")
     args = parser.parse_args()
     plots_dir = Path(args.plots_dir)
@@ -333,9 +336,14 @@ def main():
         print(f"[plot_learned_penalty] no runs found for {args.env_id} in {args.results_dir}")
         return
 
-    plot_training_curves(args.env_id, runs_by_agent, plots_dir, args.bins)
-    if runs_by_agent["ddqn_learned_penalty"]:
-        plot_transition_maps(args.env_id, runs_by_agent["ddqn_learned_penalty"], plots_dir)
+    learned_runs = runs_by_agent[args.exp_name]
+    learned_label = args.exp_name
+    for exp_name, label, _ in AGENTS:
+        if exp_name == args.exp_name:
+            learned_label = label
+    plot_training_curves(args.env_id, runs_by_agent, learned_runs, learned_label, plots_dir, args.bins)
+    if learned_runs:
+        plot_transition_maps(args.env_id, learned_runs, learned_label, plots_dir)
     print(f"[plot_learned_penalty] wrote plots to {plots_dir}")
 
 

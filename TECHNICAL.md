@@ -310,6 +310,7 @@ All MiniGrid agents share the loop above. An entry script only chooses the TD ta
 | `ddqn_baseline.py` | Double DQN | none |
 | `ddqn_reward_shaping.py` | Double DQN | `PENALTY` $= -1$ whenever the observation did not change |
 | `ddqn_learned_penalty.py` | Double DQN | `PENALTY` $\times$ flag, with a learned flag that is 0 or 1 |
+| `ddqn_learned_penalty_transition.py` | Double DQN | the same, but the flag is computed from the whole transition $(s, s', s - s')$ |
 
 **Two returns are logged for every episode.**
 
@@ -354,6 +355,22 @@ similar states, including ones the agent has not visited yet.
 **Rounding and the gradient.** Rounding has a zero gradient everywhere, which alone would make the network
 untrainable. `probabilities_and_flags` therefore uses the straight-through estimator: the value passed on is the
 rounded flag, while the gradient is that of the sigmoid output $p(s, a)$.
+
+**Second version: the whole transition as input.** `ddqn_learned_penalty_transition.py` trains the same agent with
+a larger input of the penalty network (`PenaltyNetwork(..., with_next_state=True)`):
+
+```
+[ observation of s | observation of s' | observation of s - observation of s' ] (3 × 112 / 196 / 304)
+    -> Linear(32) -> ReLU -> Linear(32) -> ReLU -> Linear(number of actions) = one logit per action
+```
+
+The third block is all zeros exactly when the action changed nothing, which is what the manual stuck penalty tests
+for. The outputs, the rounding and the training rule are unchanged. Because $s'$ is the state the action taken led
+to, only the head of that action is meaningful for a given input; the other heads are not used. The network is
+therefore evaluated after the environment step, and at replay time on the stored $(s, a, s')$.
+
+The two versions run side by side in the learned-penalty workflow. `plot_learned_penalty.py` and
+`plot_penalty_explorer.py` take `--exp-name` to choose which of the two is drawn.
 
 ### 8.2 How the penalty enters learning
 
@@ -500,7 +517,7 @@ Training length and exploration follow from the grid size inside `dqn_common.py`
 | Workflow | Agents trained | Plots written to |
 |---|---|---|
 | `run_experiments.yml` | Double DQN baseline, reward shaping | `plots/plots_<env>_<grid>_<timestamp>/` |
-| `run_learned_penalty_experiments.yml` | baseline, reward shaping, learned penalty | `plots/plots_learned_penalty_<env>_<grid>_<timestamp>/` |
+| `run_learned_penalty_experiments.yml` | baseline, reward shaping, learned penalty (input s), learned penalty (input s, s', s - s') | `plots/plots_learned_penalty_<env>_<grid>_<timestamp>/` |
 | `run_q_value_visualization.yml` | baseline, reward shaping | `plots/visualizing_q_values_<grid>_<timestamp>/<env>/` |
 
 **Plot folders:**
@@ -510,7 +527,7 @@ Training length and exploration follow from the grid size inside `dqn_common.py`
 | `reward_comparison/` | `plot_comparison.py`, `plot_state_action_freq.py` | original return, shaped return, goal rate and TD loss over training, per seed and as the mean over seeds; evaluation heat maps of visited cells and preferred actions |
 | `visualizing_q_values*/` | `plot_q_values.py` | $\max_a Q(s, a)$ of two agents for every cell, facing direction and task stage |
 | `action_freq/` | `plot_training_action_freq.py` | JSON report of the useless actions taken during training |
-| `learned_penalty/` | `plot_learned_penalty.py`, `plot_penalty_explorer.py` | the share of stuck and moving steps penalised over training, the trained flag of every action on the grid, and (only when the workflow's `interactive_page` box is ticked) one interactive page per seed |
+| `learned_penalty/`, `learned_penalty_transition/` (one per learned-penalty agent) | `plot_learned_penalty.py`, `plot_penalty_explorer.py` | the share of stuck and moving steps penalised over training, the trained flag of every action on the grid, and (only when the workflow's `interactive_page` box is ticked) one interactive page per seed |
 | run folder root | `statistical_analysis.py` (`run_experiments.yml` only) | paired Wilcoxon signed-rank test, reward shaping against the baseline |
 
 **Penalty maps** (`<env>_penalty_transitions_seed<k>[_stage].png`): one figure per task stage, with one panel per
@@ -552,7 +569,7 @@ Each training run writes a folder `results/<env_id>__<agent>__<seed>__<timestamp
 | File | Role |
 |---|---|
 | `src/dqn_common.py` | configuration, environment wrappers, Q-network, replay buffer and training loop of all MiniGrid agents |
-| `src/dqn_vanilla.py`, `src/ddqn_baseline.py`, `src/ddqn_reward_shaping.py`, `src/ddqn_learned_penalty.py` | entry scripts: each calls `train` with a TD target and a penalty type |
+| `src/dqn_vanilla.py`, `src/ddqn_baseline.py`, `src/ddqn_reward_shaping.py`, `src/ddqn_learned_penalty.py`, `src/ddqn_learned_penalty_transition.py` | entry scripts: each calls `train` with a TD target and a penalty type |
 | `src/learned_penalty.py` | discrete state space, penalty network and its meta-gradient trainer |
 | `src/random_agent.py` | random-action baseline |
 | `src/dqn_vqvae_masked.py` | Double DQN with a VQ-VAE self-loop penalty on classic-control tasks |

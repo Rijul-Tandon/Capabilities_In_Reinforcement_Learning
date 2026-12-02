@@ -14,6 +14,7 @@ compare these agent types:
 | **DDQN Baseline** | `ddqn_baseline.py` | Double DQN — decouples action selection from evaluation to reduce overestimation. No reward shaping. |
 | **DDQN Reward-Shaped** | `ddqn_reward_shaping.py` | Same Double DQN with a fixed penalty (`-1.0`) when an action causes no observable state change (e.g., walking into a wall). |
 | **DDQN Learned Penalty** | `ddqn_learned_penalty.py` | Same Double DQN, but a small neural network trained on the true reward decides for every `(state, action)` pair whether it is penalised (`-1`) or not (`0`). |
+| **DDQN Learned Penalty, transition input** | `ddqn_learned_penalty_transition.py` | The same agent, but the penalty network reads the whole transition: the state `s`, the next state `s'` and their difference `s - s'`. |
 
 The penalties are a lightweight proxy for capability-aware learning: if an action
 is useless in a state, the agent should learn to avoid it there.
@@ -150,6 +151,8 @@ penalty(s, a) = -1 × flag(s, a)                    (0 or -1)
 - The agent learns from `reward + penalty` and acts greedily (argmax) on the Q-values learned from it.
 - The network is trained to maximise the **original** return, by a meta-gradient through one learning step of the agent.
   Rounding has no gradient, so the gradient of the sigmoid is used in its place (straight-through estimator).
+- `ddqn_learned_penalty_transition.py` is a second version for comparison. Its network reads `[s, s', s - s']`
+  (three observation vectors) instead of `s` alone; the outputs and the training are the same.
 
 Details: [TECHNICAL.md, section 8](TECHNICAL.md#8-the-learned-penalty).
 
@@ -165,6 +168,7 @@ Capabilities_In_Reinforcement_Learning/
 │   ├── ddqn_baseline.py          # Entry point: trains Double DQN baseline (no shaping)
 │   ├── ddqn_reward_shaping.py    # Entry point: trains Double DQN with stuck penalty
 │   ├── ddqn_learned_penalty.py   # Entry point: trains Double DQN with a learned penalty (learned_penalty.py)
+│   ├── ddqn_learned_penalty_transition.py   # Entry point: the same, the penalty network reads s, s' and s - s'
 │   ├── learned_penalty.py        # Discrete state space, penalty network and its meta-gradient trainer
 │   ├── random_agent.py           # Entry point: runs a random action baseline
 │   ├── dqn_vqvae_masked.py       # Double DQN with a VQ-VAE self-loop penalty (classic-control tasks)
@@ -181,7 +185,7 @@ Capabilities_In_Reinforcement_Learning/
 │   └── architecture_diagram.py   # Draws the architecture figure of the VQ-VAE agent
 ├── .github/workflows/
 │   ├── run_experiments.yml       # Baseline vs reward shaping on both envs
-│   ├── run_learned_penalty_experiments.yml   # Baseline vs manual penalty vs learned penalty
+│   ├── run_learned_penalty_experiments.yml   # Baseline vs manual penalty vs the two learned penalties
 │   └── run_q_value_visualization.yml         # Visualizing Q values: baseline vs reward shaping
 ├── hpc/ozstar/                   # SLURM scripts for the Atari runs
 ├── requirements.txt              # Python dependencies
@@ -194,7 +198,8 @@ Capabilities_In_Reinforcement_Learning/
         ├── visualizing_q_values_manual_penalty/    # Q-value heatmaps: baseline vs reward shaping
         ├── visualizing_q_values_learned_penalty/   # Q-value heatmaps: baseline vs learned penalty
         ├── action_freq/          # Irrelevant-action report
-        └── learned_penalty/      # Penalty curves, penalty maps (one panel per facing direction), interactive pages
+        ├── learned_penalty/      # Penalty curves, penalty maps (one panel per facing direction), interactive pages
+        └── learned_penalty_transition/   # The same plots for the agent whose penalty network reads s, s', s - s'
 ```
 
 ---

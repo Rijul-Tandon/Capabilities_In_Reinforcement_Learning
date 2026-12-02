@@ -42,13 +42,16 @@ START_EPSILON = 1.0
 
 # Penalty of the two shaped agents.  This line is the only place that decides its size.
 #   ddqn_reward_shaping.py:  PENALTY is added to the reward whenever the observation does not change
-#   ddqn_learned_penalty.py: PENALTY * flag is added to the reward, with a learned flag that is 0 or 1
+#   ddqn_learned_penalty.py and ddqn_learned_penalty_transition.py: PENALTY * flag is added to the reward, with a
+#                            learned flag that is 0 or 1
 PENALTY = -1.0
 
-# Learned penalty (ddqn_learned_penalty.py, learned_penalty.py).  A small MLP reads the state s as the same observation
-# vector the Q-network reads and has one output (a logit) per action.  Each logit goes through a sigmoid, which gives a
-# number in (0, 1), and that number is rounded to the flag 0 or 1.  The penalty of the pair (s, a) is PENALTY * flag,
-# so it is either 0 or PENALTY.  The MLP starts from Xavier-uniform weights: about half of the flags start at 1.
+# Learned penalty (learned_penalty.py).  A small MLP has one output (a logit) per action.  Each logit goes through a
+# sigmoid, which gives a number in (0, 1), and that number is rounded to the flag 0 or 1.  The penalty of an action is
+# PENALTY * flag, so it is either 0 or PENALTY.  The MLP starts from Xavier-uniform weights: about half of the flags
+# start at 1.  The two learned-penalty agents differ only in the input of the MLP:
+#   ddqn_learned_penalty.py:            the state s, as the observation vector the Q-network reads
+#   ddqn_learned_penalty_transition.py: the whole transition [s, s', s - s'], three such vectors
 PENALTY_HIDDEN_SIZE = 32            # units in each of the two hidden layers of the penalty MLP
 PENALTY_LR = 1e-4                   # Adam learning rate of the penalty MLP
 PENALTY_META_TEMPERATURE = 0.1      # tau of the softmax that turns the agent's Q-values into action probabilities
@@ -342,13 +345,18 @@ def train(args, double_dqn, penalty_type):
     optimizer = torch.optim.Adam(q_net.parameters(), lr=LEARNING_RATE)
     replay_buffer = ReplayBuffer(BUFFER_SIZE, observation_shape, device)
 
-    # ---- learned penalty: a small MLP on the observation with one output per action, and the rule that trains it ----
-    if penalty_type == "learned":
+    # ---- learned penalty: a small MLP with one output per action, and the rule that trains it ----
+    # True for both learned-penalty agents: "learned" (the MLP reads s) and "learned_transition" (it reads s, s', s - s').
+    # They share all the code below and differ only in the input of the MLP.
+    learned_penalty = penalty_type in ("learned", "learned_transition")
+    if learned_penalty:
         # imported here, not at the top of the file, because learned_penalty imports this module
         from learned_penalty import DiscreteStateSpace, MetaGradientPenaltyTrainer, PenaltyNetwork
-        penalty_net = PenaltyNetwork(observation_dim, num_actions).to(device)
+        penalty_net = PenaltyNetwork(observation_dim, num_actions, with_next_state=(penalty_type == "learned_transition")).to(device)
         penalty_trainer = MetaGradientPenaltyTrainer(penalty_net, observation_dim, num_actions, device)
-        print(f"[{args.exp_name}] learned penalty: MLP with {observation_dim} inputs (the observation of the Q-network), "
+        input_description = "s, s' and s - s'" if penalty_net.with_next_state else "s"
+        print(f"[{args.exp_name}] learned penalty: MLP with {penalty_net.hidden_layer_1.in_features} inputs "
+              f"({input_description} as observations of {observation_dim} values), "
               f"two hidden layers of {PENALTY_HIDDEN_SIZE} units and {num_actions} outputs (one per action)")
         recent_flag_stuck = deque(maxlen=1000)      # flag (1 = penalised, 0 = not) of steps where the observation did not change
         recent_flag_moved = deque(maxlen=1000)      # flag of all other steps
@@ -360,6 +368,7 @@ def train(args, double_dqn, penalty_type):
         slot_of_transition = {}                                                             # (s, a, s') -> slot
         transitions = np.full((max_transitions, 3), -1, dtype=np.int64)                     # s, a, s' of every slot
         transition_observations = np.zeros((max_transitions, observation_dim), dtype=np.float32)   # observation of s of every slot
+        transition_next_observations = np.zeros((max_transitions, observation_dim), dtype=np.float32)   # observation of s' of every slot
         transition_visits = np.zeros(max_transitions, dtype=np.int64)                       # how often every slot was made
         # one entry per snapshot (every LOG_INTERVAL steps): the sigmoid output and the flag of every slot, and the visits
         history_steps, history_probabilities, history_flags, history_visits = [], [], [], []
@@ -415,7 +424,7 @@ def train(args, double_dqn, penalty_type):
             state_action_counts_last_half[agent_x, agent_y, agent_direction, action, stage] += 1
         if global_step >= args.total_timesteps * 0.75:
             state_action_counts_last_quarter[agent_x, agent_y, agent_direction, action, stage] += 1
-        if penalty_type == "learned":
+        if learned_penalty:
             state_index = state_space.index(agent_x, agent_y, agent_direction, has_picked_key, has_opened_door)
 
         # ---- act ----
@@ -423,11 +432,12 @@ def train(args, double_dqn, penalty_type):
         observation_unchanged = bool(np.array_equal(observation, next_observation))     # e.g. the agent walked into a wall
 
         # ---- penalty of this transition (zero or negative), added to the reward the agent learns from ----
-        if penalty_type == "learned":
-            # r + PENALTY * flag(s, a): the penalty MLP reads the observation of s, and the head of the action taken
-            # gives sigmoid(logit) in (0, 1), rounded to the flag 0 or 1 (learned_penalty.py).
+        if learned_penalty:
+            # r + PENALTY * flag: the penalty MLP reads the observation of s (and, for "learned_transition", of s'),
+            # and the head of the action taken gives sigmoid(logit) in (0, 1), rounded to the flag 0 or 1 (learned_penalty.py).
             with torch.no_grad():
-                _, flags = penalty_net.probabilities_and_flags(torch.tensor(observation, device=device).unsqueeze(0))   # (1, num_actions)
+                _, flags = penalty_net.probabilities_and_flags(torch.tensor(observation, device=device).unsqueeze(0),
+                                                               torch.tensor(next_observation, device=device).unsqueeze(0))   # (1, num_actions)
             penalty_flag = float(flags[0, action].item())       # 0.0 or 1.0
             penalty = PENALTY * penalty_flag                    # PENALTY (flag 1) or 0 (flag 0)
             if observation_unchanged:
@@ -446,6 +456,7 @@ def train(args, double_dqn, penalty_type):
                 slot_of_transition[transition] = new_slot
                 transitions[new_slot] = transition
                 transition_observations[new_slot] = observation
+                transition_next_observations[new_slot] = next_observation
             transition_visits[slot_of_transition[transition]] += 1
         elif penalty_type == "stuck" and observation_unchanged:
             penalty = PENALTY                   # r + PENALTY whenever the observation does not change
@@ -457,7 +468,7 @@ def train(args, double_dqn, penalty_type):
         # ---- store the transition ----
         # `terminated` is stored, not `terminated or truncated`: when an episode is cut by the step limit, s' is an
         # ordinary state, so the TD target must still bootstrap from it.
-        if penalty_type == "learned":
+        if learned_penalty:
             # The buffer keeps the TRUE reward; the MLP's current penalty is subtracted when the batch is sampled.
             replay_buffer.add(observation, action, float(env_reward), next_observation, float(terminated))
         else:
@@ -512,13 +523,13 @@ def train(args, double_dqn, penalty_type):
             (batch_observations, batch_actions, batch_rewards, batch_next_observations,
              batch_terminated) = replay_buffer.sample(BATCH_SIZE)
 
-            if penalty_type == "learned":
+            if learned_penalty:
                 # First one meta-gradient step of the penalty MLP on the true rewards of this batch,
-                # then the batch is shaped with the MLP as it is now: r - rho(s, a), with rho = 0 or |PENALTY|.
+                # then the batch is shaped with the MLP as it is now: r - rho, with rho = 0 or |PENALTY|.
                 penalty_trainer.update(q_net, target_net, batch_observations, batch_actions, batch_rewards,
                                        batch_next_observations, batch_terminated, double_dqn)
                 with torch.no_grad():
-                    batch_rewards = batch_rewards - penalty_trainer.penalties(batch_observations, batch_actions)
+                    batch_rewards = batch_rewards - penalty_trainer.penalties(batch_observations, batch_actions, batch_next_observations)
 
             # TD target y = r + gamma * Q(s', a*) * (1 - terminated); no gradient flows through the target
             with torch.no_grad():
@@ -561,7 +572,7 @@ def train(args, double_dqn, penalty_type):
                 "stuck_rate": float(np.mean(recent_stuck)) if recent_stuck else 0.0,
                 "mean_penalty": float(np.mean(recent_penalty)) if recent_penalty else 0.0,
             }
-            if penalty_type == "learned":
+            if learned_penalty:
                 # The mean of 0 / 1 flags is the share of the recent stuck (moving) steps that were penalised.
                 # "" leaves the CSV cell empty while no step of that kind has been seen.
                 metric_row["penalised_share_stuck"] = float(np.mean(recent_flag_stuck)) if recent_flag_stuck else ""
@@ -576,7 +587,7 @@ def train(args, double_dqn, penalty_type):
             tensorboard.add_scalar("charts/epsilon", epsilon, global_step)
 
         # ---- learned penalty: a snapshot for the plots, every LOG_INTERVAL steps and after the last step ----
-        if penalty_type == "learned" and (global_step % LOG_INTERVAL == 0 or global_step == args.total_timesteps - 1):
+        if learned_penalty and (global_step % LOG_INTERVAL == 0 or global_step == args.total_timesteps - 1):
             # Slots are handed out in order, so the transitions made so far are the first num_transitions slots;
             # the slots after them stay 0 and are cut off when the history is saved.
             num_transitions = len(slot_of_transition)
@@ -584,9 +595,10 @@ def train(args, double_dqn, penalty_type):
             snapshot_flags = np.zeros(max_transitions, dtype=np.float32)
             if num_transitions > 0:
                 slot_observations = torch.tensor(transition_observations[:num_transitions], device=device)
+                slot_next_observations = torch.tensor(transition_next_observations[:num_transitions], device=device)
                 slot_actions = torch.tensor(transitions[:num_transitions, 1], device=device).unsqueeze(1)       # (num_transitions, 1)
                 with torch.no_grad():
-                    probabilities, flags = penalty_net.probabilities_and_flags(slot_observations)               # (num_transitions, num_actions)
+                    probabilities, flags = penalty_net.probabilities_and_flags(slot_observations, slot_next_observations)   # (num_transitions, num_actions)
                 # of the num_actions heads, keep the one of the action of each slot
                 snapshot_probabilities[:num_transitions] = probabilities.gather(1, slot_actions).squeeze(1).cpu().numpy()
                 snapshot_flags[:num_transitions] = flags.gather(1, slot_actions).squeeze(1).cpu().numpy()
@@ -597,7 +609,7 @@ def train(args, double_dqn, penalty_type):
 
     # ---- save ----
     torch.save(q_net.state_dict(), run_dir / "q_net.pt")
-    if penalty_type == "learned":
+    if learned_penalty:
         torch.save(penalty_net.state_dict(), run_dir / "penalty_net.pt")
         num_transitions = len(slot_of_transition)
         np.savez_compressed(

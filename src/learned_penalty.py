@@ -1,6 +1,6 @@
-"""A small MLP that replaces the fixed stuck penalty by a learned one: it reads the observation the Q-network reads
-and gives every action a flag (1 = penalised, 0 = not).  It is trained on the true environment reward by a
-meta-gradient through the agent's TD step."""
+"""A small MLP that replaces the fixed stuck penalty by a learned one: it reads the state s (or the whole transition
+s, s', s - s') as the observation vectors the Q-network reads, and gives every action a flag (1 = penalised, 0 = not).
+It is trained on the true environment reward by a meta-gradient through the agent's TD step."""
 
 import copy
 import torch
@@ -47,13 +47,17 @@ class DiscreteStateSpace:
 
 
 class PenaltyNetwork(nn.Module):
-    """MLP with one output head per action: observation (batch, observation_dim) -> logits (batch, num_actions)."""
+    """MLP with one output head per action: observations of s and s' (batch, observation_dim) -> logits (batch, num_actions)."""
 
-    def __init__(self, observation_dim, num_actions):
+    def __init__(self, observation_dim, num_actions, with_next_state):
         super().__init__()
-        # The input is the observation vector of the Q-network, unchanged.  The action is NOT an input: every action
-        # has its own output, so the penalty of the pair (s, a) is output number a of the network at state s.
-        self.hidden_layer_1 = nn.Linear(observation_dim, PENALTY_HIDDEN_SIZE)
+        # False: the input is s alone (ddqn_learned_penalty.py).
+        # True: the input is the whole transition [s, s', s - s'] (ddqn_learned_penalty_transition.py).
+        self.with_next_state = with_next_state
+        # s and s' are observation vectors of the Q-network, unchanged.  The action is NOT an input: every action
+        # has its own output, so the penalty of an action a is output number a of the network.
+        input_dim = 3 * observation_dim if with_next_state else observation_dim
+        self.hidden_layer_1 = nn.Linear(input_dim, PENALTY_HIDDEN_SIZE)
         self.hidden_layer_2 = nn.Linear(PENALTY_HIDDEN_SIZE, PENALTY_HIDDEN_SIZE)
         self.output_layer = nn.Linear(PENALTY_HIDDEN_SIZE, num_actions)
         # Xavier-uniform weights and zero biases.  The starting logits are then scattered around 0, so the starting
@@ -62,14 +66,20 @@ class PenaltyNetwork(nn.Module):
             nn.init.xavier_uniform_(layer.weight)
             nn.init.zeros_(layer.bias)
 
-    def forward(self, observations):
-        hidden = torch.relu(self.hidden_layer_1(observations.float()))      # (batch, PENALTY_HIDDEN_SIZE)
+    def forward(self, observations, next_observations):
+        network_input = observations.float()                                # (batch, observation_dim): s
+        if self.with_next_state:
+            next_observations = next_observations.float()
+            # s, s' and their difference s - s', which is all zeros exactly when the action changed nothing
+            network_input = torch.cat([network_input, next_observations, network_input - next_observations], dim=1)   # (batch, 3 * observation_dim)
+        hidden = torch.relu(self.hidden_layer_1(network_input))             # (batch, PENALTY_HIDDEN_SIZE)
         hidden = torch.relu(self.hidden_layer_2(hidden))                    # (batch, PENALTY_HIDDEN_SIZE)
         return self.output_layer(hidden)                                    # (batch, num_actions): one logit per action
 
-    def probabilities_and_flags(self, observations):
-        """For every action: sigmoid(logit) in (0, 1), and that number rounded to the flag 0 or 1.  Both (batch, num_actions)."""
-        probabilities = torch.sigmoid(self(observations))
+    def probabilities_and_flags(self, observations, next_observations):
+        """For every action: sigmoid(logit) in (0, 1), and that number rounded to the flag 0 or 1.  Both (batch, num_actions).
+        With s' in the input, only the head of the action that led from s to s' is meaningful."""
+        probabilities = torch.sigmoid(self(observations, next_observations))
         rounded = torch.round(probabilities)        # 1 where the probability is above 0.5 (logit above 0), else 0
         # Rounding has a zero gradient everywhere, which alone would make the network untrainable.  Straight-through
         # estimator: the VALUE of `flags` is `rounded` (the bracket is exactly 0), its GRADIENT is that of `probabilities`.
@@ -101,9 +111,9 @@ class MetaGradientPenaltyTrainer:
         self.last_head_loss = float("nan")
         self.last_true_q_loss = float("nan")
 
-    def penalties(self, observations, actions):
-        """Current penalty rho(s, a) of each pair, shape (batch,): |PENALTY| if the flag is 1, else 0.  Differentiable in the network."""
-        _, flags = self.penalty_net.probabilities_and_flags(observations)       # (batch, num_actions)
+    def penalties(self, observations, actions, next_observations):
+        """Current penalty rho of each transition (s, a, s'), shape (batch,): |PENALTY| if the flag is 1, else 0.  Differentiable in the network."""
+        _, flags = self.penalty_net.probabilities_and_flags(observations, next_observations)     # (batch, num_actions)
         flags_taken = flags.gather(1, actions.unsqueeze(1)).squeeze(1)          # (batch,): the head of the action that was taken
         # PENALTY is negative, hence the minus sign: rho is positive.
         return -PENALTY * flags_taken
@@ -131,7 +141,7 @@ class MetaGradientPenaltyTrainer:
         #    functionally so that theta' stays differentiable in the penalty network:
         #        theta' = theta - lr * grad_theta L_TD(theta; r - rho)
         agent_parameters = dict(q_net.named_parameters())                          # theta, by parameter name
-        penalties = self.penalties(observations, actions)                          # rho, depends on the penalty network
+        penalties = self.penalties(observations, actions, next_observations)       # rho, depends on the penalty network
         with torch.no_grad():
             if double_dqn:
                 best_next_actions = q_net(next_observations).argmax(dim=1, keepdim=True)

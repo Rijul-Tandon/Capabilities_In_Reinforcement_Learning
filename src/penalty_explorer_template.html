@@ -806,7 +806,7 @@ function drawAllCharts() {
 
 function start() {
   document.getElementById("page-meta").textContent =
-    `${run.env_id}  ·  seed ${run.seed}  ·  ${formatNumber(run.total_timesteps)} training steps  ·  penalty of an action: 0 or ${run.penalty}`;
+    `${run.env_id}  ·  seed ${run.seed}  ·  ${formatNumber(run.total_timesteps)} training steps  ·  penalty of an action: 0 or ${run.penalty}  ·  network input: ${run.penalty_input}`;
   document.getElementById("ramp-note").textContent = `dark half (above 0.5) = penalised, penalty ${run.penalty}`;
   readRampColours();
   drawCells();

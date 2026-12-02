@@ -236,9 +236,12 @@ if __name__ == "__main__":
                          or find_trained_models(args.results_dir, args.env_id, "dqn_reward_shaping"))
         learned_models = find_trained_models(args.results_dir, args.env_id, "ddqn_learned_penalty")
         columns = [("Baseline DDQN", baseline_models), ("RS-DDQN", shaped_models)]
+        transition_models = find_trained_models(args.results_dir, args.env_id, "ddqn_learned_penalty_transition")
         if learned_models:
-            columns.append(("LP-DDQN", learned_models))
-        seeds = sorted(set(baseline_models) | set(shaped_models) | set(learned_models))
+            columns.append(("LP-DDQN (input s)", learned_models))
+        if transition_models:
+            columns.append(("LP-DDQN (input s, s', s - s')", transition_models))
+        seeds = sorted(set(baseline_models) | set(shaped_models) | set(learned_models) | set(transition_models))
 
     if not seeds:
         print(f"No trained models found for {args.env_id} in {args.results_dir}")

@@ -97,6 +97,8 @@ def build_run_data(env_id, seed, run):
     return {
         "env_id": env_id,
         "seed": seed,
+        # what the penalty MLP reads: s alone, or the whole transition
+        "penalty_input": "s, s', s - s'" if config.get("penalty_type") == "learned_transition" else "s",
         "penalty": config["penalty"],                           # the penalty of an action is penalty * flag, so 0 or this
         "total_timesteps": config["total_timesteps"],
         "width": space.width,
@@ -123,14 +125,16 @@ def main():
     parser.add_argument("--env-id", type=str, required=True)
     parser.add_argument("--results-dir", type=str, default="results")
     parser.add_argument("--plots-dir", type=str, default="plots/penalty_explorer")
+    # the learned-penalty agent the pages are built for: ddqn_learned_penalty or ddqn_learned_penalty_transition
+    parser.add_argument("--exp-name", type=str, default="ddqn_learned_penalty")
     args = parser.parse_args()
     plots_dir = Path(args.plots_dir)
     plots_dir.mkdir(parents=True, exist_ok=True)
     template = (Path(__file__).parent / "penalty_explorer_template.html").read_text(encoding="utf-8")
 
-    learned_runs = load_runs(args.results_dir, args.env_id, "ddqn_learned_penalty")
+    learned_runs = load_runs(args.results_dir, args.env_id, args.exp_name)
     if not learned_runs:
-        print(f"[plot_penalty_explorer] no learned-penalty runs found for {args.env_id} in {args.results_dir}")
+        print(f"[plot_penalty_explorer] no {args.exp_name} runs found for {args.env_id} in {args.results_dir}")
         return
     for seed, run in sorted(learned_runs.items()):
         run_data = build_run_data(args.env_id, seed, run)
