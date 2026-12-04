@@ -1,5 +1,7 @@
-"""Double DQN on MiniGrid with a learned penalty: a small MLP reads the state and gives every action a flag, 0 or 1,
-and PENALTY (dqn_common.py) times the flag of the action taken is added to the reward.  See learned_penalty.py."""
+"""Double DQN on MiniGrid with a learned penalty as a filter on the Q-values: the Q-network learns from the original
+reward, a second network reads the change s - s' of every action's last outcome and gives its penalty in (0, 1), and
+the agent takes argmax_a [Q(s, a) - penalty(s, s'_a)].  The penalty network is trained by REINFORCE on the original
+reward, in turns with the Q-network.  See dqn_common.py."""
 
 from dqn_common import parse_args, train
 

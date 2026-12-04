@@ -1,5 +1,5 @@
 """Runs every trained agent for a few evaluation episodes and draws, per agent, how often it stood on each cell and
-which action it took there most often.  One figure per seed and evaluation epsilon."""
+which action it took there most often.  One figure per seed and evaluation epsilon (one per seed with --sample-actions)."""
 
 import argparse
 import json
@@ -11,7 +11,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 
-from dqn_common import HIDDEN_SIZE, QNetwork, action_names, make_env
+from dqn_common import HIDDEN_SIZE, QNetwork, TransitionPenaltyNetwork, TransitionTable, action_names, make_env, penalties_of_all_actions
 
 DIRECTION_ARROWS = {0: "→", 1: "↓", 2: "←", 3: "↑"}      # MiniGrid directions: 0 east, 1 south, 2 west, 3 north
 ACTION_ABBREVIATIONS = {"left": "L", "right": "R", "forward": "F", "pickup": "P", "drop": "Dp", "toggle": "T", "done": "Dn"}
@@ -21,28 +21,34 @@ plt.rcParams["font.sans-serif"] = ["DejaVu Sans", "Arial", "Helvetica"]
 
 
 def find_trained_models(results_dir, env_id, exp_name):
-    """{seed: path of q_net.pt} of one experiment."""
+    """{seed: path of the saved network (q_net.pt, or policy_net.pt of a policy-gradient agent)} of one experiment."""
     models = {}
     # Run folders are named <env_id>__<exp_name>__<seed>__<timestamp>.  They are read in sorted (= time) order,
     # so when a seed was run more than once the newest run replaces the older ones.
     for run_dir in sorted(Path(results_dir).glob(f"{env_id}__{exp_name}__*")):
-        if not (run_dir / "q_net.pt").exists() or not (run_dir / "config.json").exists():
+        # DQN agents save q_net.pt; policy-gradient agents save policy_net.pt, which has the same layers
+        model_path = run_dir / "q_net.pt"
+        if not model_path.exists():
+            model_path = run_dir / "policy_net.pt"
+        if not model_path.exists() or not (run_dir / "config.json").exists():
             continue
         with open(run_dir / "config.json", "r", encoding="utf-8") as config_file:
             config = json.load(config_file)
         seed = config.get("seed", 1)
         if isinstance(seed, list):      # a multi-seed run lists all its seeds; it is filed under the first one
             seed = seed[0]
-        models[int(seed)] = run_dir / "q_net.pt"
+        models[int(seed)] = model_path
     return models
 
 
-def evaluate_agent(env, q_net, num_episodes, seed, epsilon, device):
-    """Runs the agent for num_episodes episodes and returns where it stood and which actions it took there."""
+def evaluate_agent(env, q_net, num_episodes, seed, epsilon, device, sample_actions, penalty_net=None, transition_table=None):
+    """Runs the agent for num_episodes episodes and returns where it stood and which actions it took there.
+    penalty_net and transition_table are given for the learned-penalty agent, which acts by argmax_a [Q(s, a) - penalty(s, s'_a)]."""
     # (width, height): number of steps the agent stood on each cell
     visit_counts = np.zeros((env.unwrapped.width, env.unwrapped.height), dtype=int)
     # (width, height, num_actions, 4): actions taken on each cell, by facing direction
     state_action_counts = np.zeros((env.unwrapped.width, env.unwrapped.height, env.action_space.n, 4), dtype=int)
+    torch.manual_seed(seed)     # only matters when the actions are sampled: makes the sampled episodes repeatable
     for episode in range(num_episodes):
         observation, _ = env.reset(seed=seed + episode)     # episode i is reset with seed + i
         done = False
@@ -55,9 +61,17 @@ def evaluate_agent(env, q_net, num_episodes, seed, epsilon, device):
             else:
                 with torch.no_grad():
                     q_values = q_net(torch.tensor(observation, dtype=torch.float32, device=device).unsqueeze(0)).squeeze(0)   # (num_actions,)
-                # indices of all actions that share the highest Q-value
-                best_actions = (q_values == torch.max(q_values)).nonzero(as_tuple=True)[0].tolist()
-                action = int(random.choice(best_actions))       # ties are broken at random
+                    if penalty_net is not None:
+                        # the learned penalty of every action, read from its last outcome in this state, as during training
+                        q_values = q_values - penalties_of_all_actions(penalty_net, transition_table, observation[None], device)[0]
+                if sample_actions:
+                    # policy-gradient agent: the outputs are the logits of pi(. | s), and the action is drawn from
+                    # softmax(logits), as it is during training
+                    action = int(torch.distributions.Categorical(logits=q_values).sample().item())
+                else:
+                    # indices of all actions that share the highest Q-value
+                    best_actions = (q_values == torch.max(q_values)).nonzero(as_tuple=True)[0].tolist()
+                    action = int(random.choice(best_actions))       # ties are broken at random
 
             visit_counts[agent_x, agent_y] += 1
             state_action_counts[agent_x, agent_y, action, agent_direction] += 1
@@ -80,9 +94,9 @@ def action_symbol(action_name, facing_direction):
     return abbreviation
 
 
-def plot_evaluation(env_id, seed, epsilon, agents, num_episodes, action_set, plots_dir):
+def plot_evaluation(env_id, seed, epsilon, agents, num_episodes, action_set, plots_dir, sample_actions):
     """Evaluates the agents of one seed and writes one figure with a panel per agent."""
-    # agents: list of (label, path of q_net.pt), with None as path when no trained model was found
+    # agents: list of (label, path of the saved network), with None as path when no trained model was found
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     env = make_env(env_id, seed, action_set)
     observation_dim = int(np.prod(env.observation_space.shape))
@@ -111,6 +125,8 @@ def plot_evaluation(env_id, seed, epsilon, agents, num_episodes, action_set, plo
 
     figure, axes = plt.subplots(1, len(agents), figsize=(8.5 * len(agents), 7.5), squeeze=False)
     evaluation_label = "Greedy (Q-values)" if epsilon == 0.0 else f"5% Exploration (ε={epsilon:g})"
+    if sample_actions:
+        evaluation_label = "Actions sampled from the policy"
     figure.suptitle(f"{env_id} — Evaluation Test [{evaluation_label}] (Seed {seed})", fontsize=17, fontweight="bold", y=1.05)
 
     legend_markers = {}         # legend label -> the first marker drawn for it
@@ -123,7 +139,15 @@ def plot_evaluation(env_id, seed, epsilon, agents, num_episodes, action_set, plo
         q_net = QNetwork(observation_dim, num_actions, HIDDEN_SIZE).to(device)
         q_net.load_state_dict(torch.load(model_path, map_location=device))
         q_net.eval()
-        visit_counts, state_action_counts = evaluate_agent(env, q_net, num_episodes, seed, epsilon, device)
+        # the learned-penalty agent also saved its penalty network and its transition table (what every action did in every state)
+        penalty_net, transition_table = None, None
+        if (model_path.parent / "penalty_net.pt").exists() and (model_path.parent / "transition_table.npz").exists():
+            penalty_net = TransitionPenaltyNetwork(observation_dim, HIDDEN_SIZE).to(device)
+            penalty_net.load_state_dict(torch.load(model_path.parent / "penalty_net.pt", map_location=device))
+            penalty_net.eval()
+            transition_table = TransitionTable.load(model_path.parent / "transition_table.npz", num_actions)
+        visit_counts, state_action_counts = evaluate_agent(env, q_net, num_episodes, seed, epsilon, device, sample_actions,
+                                                           penalty_net, transition_table)
 
         # ---- layout markers ----
         # the start marker sits in the top-left corner of its cell, so it does not cover the text in the centre
@@ -200,6 +224,8 @@ def plot_evaluation(env_id, seed, epsilon, agents, num_episodes, action_set, plo
         epsilon_suffix = "_q_values"
     else:
         epsilon_suffix = f"_eps_{epsilon:g}".replace(".", "_")      # e.g. 0.05 -> "_eps_0_05"
+    if sample_actions:
+        epsilon_suffix = "_sampled"
     output_path = output_dir / f"{env_id}_test_seed{seed}{epsilon_suffix}.png"
     plt.savefig(output_path, dpi=200, bbox_inches="tight")
     plt.close(figure)
@@ -217,7 +243,10 @@ if __name__ == "__main__":
     parser.add_argument("--model-spec", action="append", default=[], metavar="EXP_NAME|LABEL",
                         help="Evaluate a named experiment model with a custom label. May be repeated.")
     parser.add_argument("--seed", type=int, default=1)          # only used together with --model-spec
+    parser.add_argument("--sample-actions", action="store_true")      # draw the policy-gradient agents; every action is sampled from softmax(outputs)
     args = parser.parse_args()
+    if args.sample_actions:
+        args.epsilons = [0.0]       # a sampled policy explores by itself: no random actions on top, and one figure per seed
 
     # One column of the figure per entry: (label, {seed: model path})
     if args.model_spec:
@@ -236,12 +265,16 @@ if __name__ == "__main__":
                          or find_trained_models(args.results_dir, args.env_id, "dqn_reward_shaping"))
         learned_models = find_trained_models(args.results_dir, args.env_id, "ddqn_learned_penalty")
         columns = [("Baseline DDQN", baseline_models), ("RS-DDQN", shaped_models)]
-        transition_models = find_trained_models(args.results_dir, args.env_id, "ddqn_learned_penalty_transition")
         if learned_models:
-            columns.append(("LP-DDQN (input s)", learned_models))
-        if transition_models:
-            columns.append(("LP-DDQN (input s, s', s - s')", transition_models))
-        seeds = sorted(set(baseline_models) | set(shaped_models) | set(learned_models) | set(transition_models))
+            columns.append(("LP-DDQN (learned penalty)", learned_models))
+        seeds = sorted(set(baseline_models) | set(shaped_models) | set(learned_models))
+        if args.sample_actions:
+            # Sampling is how the policy-gradient agents act, so the flag also selects them: the figure then shows
+            # these two agents only (a DQN agent acts by argmax and is drawn without the flag).
+            pg_baseline_models = find_trained_models(args.results_dir, args.env_id, "pg_baseline")
+            pg_shaped_models = find_trained_models(args.results_dir, args.env_id, "pg_reward_shaping")
+            columns = [("Baseline PG", pg_baseline_models), ("RS-PG (manual penalty)", pg_shaped_models)]
+            seeds = sorted(set(pg_baseline_models) | set(pg_shaped_models))
 
     if not seeds:
         print(f"No trained models found for {args.env_id} in {args.results_dir}")
@@ -249,13 +282,15 @@ if __name__ == "__main__":
     print(f"Found seeds: {seeds} for {args.env_id}")
 
     for seed in seeds:
-        agents = []         # (label, path of q_net.pt or None) for this seed
+        agents = []         # (label, path of the saved network or None) for this seed
         for label, models in columns:
             agents.append((label, models.get(seed)))      # None when this agent has no trained model for the seed
 
         for epsilon in args.epsilons:
             mode = "Greedy Q-values" if epsilon == 0.0 else f"{epsilon * 100:g}% random exploration"
+            if args.sample_actions:
+                mode = "actions sampled from the policy"
             print(f"Generating combined test plot for seed={seed} ({mode}) ...")
-            plot_evaluation(args.env_id, seed, epsilon, agents, args.episodes, args.action_set, args.plots_dir)
+            plot_evaluation(args.env_id, seed, epsilon, agents, args.episodes, args.action_set, args.plots_dir, args.sample_actions)
 
     print(f"Done. Performance test plots saved to {args.plots_dir}")

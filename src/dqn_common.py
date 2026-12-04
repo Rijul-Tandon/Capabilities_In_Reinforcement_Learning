@@ -1,6 +1,6 @@
 """The DQN / Double DQN trainer shared by all MiniGrid agents: configuration, environment, Q-network, replay buffer
 and training loop.  The entry scripts (dqn_vanilla.py, ddqn_*.py) choose the TD target and the penalty type and
-call train()."""
+call train().  The learned penalty (ddqn_learned_penalty.py) is a second network that filters the Q-values."""
 
 import argparse
 import csv
@@ -24,8 +24,10 @@ from tqdm import tqdm
 # ============================================================================
 # CONFIGURATION
 # ============================================================================
-# Every hyperparameter of the MiniGrid agents is decided in this section and nowhere else: the constants are the
-# same in every run, and parse_args sets the three settings that depend on the grid size.
+# Every hyperparameter of the DQN agents is decided in this section and nowhere else: the constants are the same in
+# every run, and parse_args sets the three settings that depend on the grid size.  The policy-gradient agents use the
+# environment, HIDDEN_SIZE, LOG_INTERVAL, MAX_GRADIENT_NORM, PENALTY and parse_args from here; their own two settings
+# are in the configuration section of pg_common.py.
 
 # Q-learning
 LEARNING_RATE = 0.00171
@@ -40,22 +42,21 @@ TARGET_NETWORK_FREQUENCY = 264      # copy q_net -> target_net every this many e
 # Exploration (epsilon-greedy): epsilon decays linearly from START_EPSILON to the end epsilon of the grid size (parse_args)
 START_EPSILON = 1.0
 
-# Penalty of the two shaped agents.  This line is the only place that decides its size.
-#   ddqn_reward_shaping.py:  PENALTY is added to the reward whenever the observation does not change
-#   ddqn_learned_penalty.py and ddqn_learned_penalty_transition.py: PENALTY * flag is added to the reward, with a
-#                            learned flag that is 0 or 1
+# Manual penalty of the reward-shaped agents.  This line is the only place that decides its size.
+#   ddqn_reward_shaping.py: PENALTY is added to the reward whenever the observation does not change (s - s' = 0)
+#   pg_reward_shaping.py:   the same rule for the policy-gradient agent (pg_common.py)
 PENALTY = -1.0
 
-# Learned penalty (learned_penalty.py).  A small MLP has one output (a logit) per action.  Each logit goes through a
-# sigmoid, which gives a number in (0, 1), and that number is rounded to the flag 0 or 1.  The penalty of an action is
-# PENALTY * flag, so it is either 0 or PENALTY.  The MLP starts from Xavier-uniform weights: about half of the flags
-# start at 1.  The two learned-penalty agents differ only in the input of the MLP:
-#   ddqn_learned_penalty.py:            the state s, as the observation vector the Q-network reads
-#   ddqn_learned_penalty_transition.py: the whole transition [s, s', s - s'], three such vectors
-PENALTY_HIDDEN_SIZE = 32            # units in each of the two hidden layers of the penalty MLP
-PENALTY_LR = 1e-4                   # Adam learning rate of the penalty MLP
-PENALTY_META_TEMPERATURE = 0.1      # tau of the softmax that turns the agent's Q-values into action probabilities
-                                    # in the objective the MLP is trained on (learned_penalty.py, step 3)
+# Learned penalty (ddqn_learned_penalty.py).  A second MLP, the penalty network, reads the change s - s' that a
+# transition makes to the observation and gives a number in (0, 1), which is rounded to the penalty of that
+# transition: 1 (the action is held back) or 0.  The agent takes
+#     a = argmax_a [ Q(s, a) - penalty(s, s'_a) ]
+# where s'_a is the state that action a led to the last time the agent took it in s (TransitionTable).  The Q-network
+# learns from the original reward only, as the baseline does; the penalty network is trained by a policy gradient on
+# the original reward, with the Q-network as critic and its Q-values held fixed (the step is written out in train()).
+PENALTY_INITIAL_LOGIT = -2.0        # logit of every transition before training: sigmoid(-2) = 0.12, so every penalty starts at 0
+PENALTY_LR = 1e-3                   # Adam learning rate of the penalty network
+TURN_EPISODES = 10                  # after the first goal, while epsilon decays, the two networks are trained in turns of this many episodes each
 
 LOG_INTERVAL = 1000                 # steps between two rows of metrics.csv
 MAX_GRADIENT_NORM = 10.0            # gradients are clipped to this norm before every optimizer step
@@ -72,7 +73,7 @@ def parse_args(default_exp_name):
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--total-timesteps", type=int, default=None)   # only for short test runs; otherwise set by the grid size below
     parser.add_argument("--results-dir", type=str, default="results")
-    parser.add_argument("--load-model", type=str, default="")   # path of a q_net.pt to start from (transfer); empty = train from scratch
+    parser.add_argument("--load-model", type=str, default="")   # saved network of the same kind of agent to start from (q_net.pt, or policy_net.pt for pg_*.py); empty = train from scratch
 
     # Environment
     parser.add_argument("--fixed-layout", action="store_true")   # reset with the same seed every episode, so the map never changes
@@ -234,6 +235,94 @@ class QNetwork(nn.Module):
 
 
 # ============================================================================
+# LEARNED PENALTY (ddqn_learned_penalty.py): the penalty network and the transition table
+# ============================================================================
+
+class TransitionPenaltyNetwork(nn.Module):
+    """MLP that rates a transition from the change s - s' of the observation: (batch, observation_dim) -> (batch,) in (0, 1).
+    The penalty of the transition is this number rounded: 1 above 0.5, else 0 (penalties_of_all_actions)."""
+
+    def __init__(self, observation_dim, hidden_size):
+        super().__init__()
+        # the same two hidden layers as the Q-network, and ONE output: the network never sees an action and never
+        # chooses one, it only rates the change a transition made
+        self.network = nn.Sequential(
+            nn.Linear(observation_dim, hidden_size),
+            nn.ReLU(),
+            nn.Linear(hidden_size, hidden_size),
+            nn.ReLU(),
+            nn.Linear(hidden_size, 1),
+        )
+        # Output layer (position 4 of the Sequential): zero weights and the bias PENALTY_INITIAL_LOGIT.  Every
+        # transition then starts at sigmoid(PENALTY_INITIAL_LOGIT) = 0.12, below 0.5, so every penalty starts at 0.
+        nn.init.zeros_(self.network[4].weight)
+        nn.init.constant_(self.network[4].bias, PENALTY_INITIAL_LOGIT)
+
+    def forward(self, observation_changes):
+        return torch.sigmoid(self.network(observation_changes.float()).squeeze(1))     # (batch, 1) -> (batch,): in (0, 1)
+
+
+class TransitionTable:
+    """The agent's memory of what every action did in every state it visited: (observation of s, a) -> observation of s'."""
+
+    def __init__(self, num_actions):
+        self.num_actions = num_actions
+        self.next_observation_of = {}       # (bytes of the observation of s, a) -> observation of s'
+
+    def add(self, observation, action, next_observation):
+        # MiniGrid is deterministic, so the state an action led to is the state it will lead to again
+        self.next_observation_of[(observation.tobytes(), int(action))] = next_observation
+
+    def next_observations(self, observations):
+        """s'_a of every action a of every observation of the batch (batch, observation_dim):
+        the observations of s'_a, (batch, num_actions, observation_dim), and whether s'_a is known, (batch, num_actions)."""
+        batch_size, observation_dim = observations.shape
+        next_observations = np.zeros((batch_size, self.num_actions, observation_dim), dtype=np.float32)
+        known = np.zeros((batch_size, self.num_actions), dtype=bool)
+        for row, observation in enumerate(observations):
+            observation_bytes = observation.tobytes()
+            for action in range(self.num_actions):
+                next_observation = self.next_observation_of.get((observation_bytes, action))
+                if next_observation is not None:        # the agent has taken this action in this state before
+                    next_observations[row, action] = next_observation
+                    known[row, action] = True
+        return next_observations, known
+
+    def save(self, path):
+        observations, actions, next_observations = [], [], []
+        for (observation_bytes, action), next_observation in self.next_observation_of.items():
+            observations.append(np.frombuffer(observation_bytes, dtype=np.float32))
+            actions.append(action)
+            next_observations.append(next_observation)
+        np.savez_compressed(path, observations=np.array(observations), actions=np.array(actions), next_observations=np.array(next_observations))
+
+    @staticmethod
+    def load(path, num_actions):
+        table = TransitionTable(num_actions)
+        saved = np.load(path)
+        for observation, action, next_observation in zip(saved["observations"], saved["actions"], saved["next_observations"]):
+            table.add(observation, action, next_observation)
+        return table
+
+
+def penalties_of_all_actions(penalty_net, transition_table, observations, device):
+    """penalty(s, s'_a), 0 or 1, of every action a of every observation of the batch: (batch, observation_dim) numpy -> (batch, num_actions) tensor.
+    Carries the gradient of the penalty network.  An action never taken in s has no s'_a: its penalty is 0."""
+    next_observations, known = transition_table.next_observations(observations)       # (batch, num_actions, observation_dim), (batch, num_actions)
+    observation_changes = observations[:, None, :] - next_observations                 # (batch, num_actions, observation_dim): s - s'_a
+    observation_changes = torch.tensor(observation_changes, device=device).reshape(-1, observations.shape[1])   # (batch * num_actions, observation_dim)
+    ratings = penalty_net(observation_changes).reshape(known.shape)                   # (batch, num_actions): the network's output in (0, 1)
+    # The penalty is the output rounded: 1 above 0.5 (the action is held back), else 0.  A penalty of 1 outweighs any
+    # difference between Q-values (they lie in [-0.2, 1]); a difference between two outputs below 0.5 changes nothing,
+    # so the small differences the network makes between ordinary moves cannot flip the argmax.  Rounding has a zero
+    # gradient everywhere; straight-through estimator: the VALUE of `penalties` is the rounded number (the bracket is
+    # exactly 0), its GRADIENT is that of `ratings`, so the network stays trainable.
+    penalties = torch.round(ratings) + (ratings - ratings.detach())
+    # 0 for an unknown s'_a: the most hopeful guess, so that an action the agent has never tried in s is not held back
+    return penalties * torch.tensor(known, device=device)
+
+
+# ============================================================================
 # REPLAY BUFFER
 # ============================================================================
 
@@ -277,7 +366,8 @@ class ReplayBuffer:
 # ============================================================================
 
 def train(args, double_dqn, penalty_type):
-    """Trains one agent and writes its logs and trained networks to <results_dir>/<env_id>__<exp_name>__<seed>__<timestamp>/."""
+    """Trains one agent and writes its logs and trained networks to <results_dir>/<env_id>__<exp_name>__<seed>__<timestamp>/.
+    penalty_type: "none", "stuck" (the manual penalty in the reward) or "learned" (the penalty network as a filter on the Q-values)."""
     random.seed(args.seed)
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
@@ -294,8 +384,7 @@ def train(args, double_dqn, penalty_type):
         learning_rate=LEARNING_RATE, gamma=GAMMA, hidden_size=HIDDEN_SIZE, buffer_size=BUFFER_SIZE, batch_size=BATCH_SIZE,
         learning_starts=LEARNING_STARTS, train_frequency=TRAIN_FREQUENCY, target_network_frequency=TARGET_NETWORK_FREQUENCY,
         start_epsilon=START_EPSILON, penalty=PENALTY,
-        penalty_hidden_size=PENALTY_HIDDEN_SIZE, penalty_lr=PENALTY_LR,
-        penalty_meta_temperature=PENALTY_META_TEMPERATURE,
+        penalty_initial_logit=PENALTY_INITIAL_LOGIT, penalty_lr=PENALTY_LR, turn_episodes=TURN_EPISODES,
         double_dqn=double_dqn, penalty_type=penalty_type,
     )
     with open(run_dir / "config.json", "w", encoding="utf-8") as config_file:
@@ -307,12 +396,12 @@ def train(args, double_dqn, penalty_type):
     episode_file = open(run_dir / "episodes.csv", "w", newline="", encoding="utf-8")
     metric_file = open(run_dir / "metrics.csv", "w", newline="", encoding="utf-8")
     # episodic_return is the original environment reward; shaped_episodic_return is the reward the agent learns from
-    # (original reward + penalty).  The two are equal for an agent without a penalty.
+    # (original reward + penalty).  The two are equal for an agent without a penalty in the reward.
     episode_writer = csv.DictWriter(episode_file, fieldnames=["global_step", "episodic_return", "shaped_episodic_return",
                                                               "episodic_length", "goal_reached", "epsilon"])
     metric_writer = csv.DictWriter(metric_file, fieldnames=[
         "global_step", "epsilon", "td_loss", "q_value", "max_q", "stuck_rate", "mean_penalty",
-        "penalised_share_stuck", "penalised_share_move", "head_loss", "true_q_loss",   # learned penalty only
+        "penalty_stuck", "penalty_move", "penalty_changed_action_share", "penalty_loss",   # learned penalty only
     ])
     episode_writer.writeheader()
     metric_writer.writeheader()
@@ -345,33 +434,30 @@ def train(args, double_dqn, penalty_type):
     optimizer = torch.optim.Adam(q_net.parameters(), lr=LEARNING_RATE)
     replay_buffer = ReplayBuffer(BUFFER_SIZE, observation_shape, device)
 
-    # ---- learned penalty: a small MLP with one output per action, and the rule that trains it ----
-    # True for both learned-penalty agents: "learned" (the MLP reads s) and "learned_transition" (it reads s, s', s - s').
-    # They share all the code below and differ only in the input of the MLP.
-    learned_penalty = penalty_type in ("learned", "learned_transition")
+    # ---- learned penalty: the penalty network, the transition table and the turns ----
+    learned_penalty = penalty_type == "learned"
+    penalty_turn = False            # True while the penalty network is trained and the Q-network is frozen; always False for the other agents
     if learned_penalty:
-        # imported here, not at the top of the file, because learned_penalty imports this module
-        from learned_penalty import DiscreteStateSpace, MetaGradientPenaltyTrainer, PenaltyNetwork
-        penalty_net = PenaltyNetwork(observation_dim, num_actions, with_next_state=(penalty_type == "learned_transition")).to(device)
-        penalty_trainer = MetaGradientPenaltyTrainer(penalty_net, observation_dim, num_actions, device)
-        input_description = "s, s' and s - s'" if penalty_net.with_next_state else "s"
-        print(f"[{args.exp_name}] learned penalty: MLP with {penalty_net.hidden_layer_1.in_features} inputs "
-              f"({input_description} as observations of {observation_dim} values), "
-              f"two hidden layers of {PENALTY_HIDDEN_SIZE} units and {num_actions} outputs (one per action)")
-        recent_flag_stuck = deque(maxlen=1000)      # flag (1 = penalised, 0 = not) of steps where the observation did not change
-        recent_flag_moved = deque(maxlen=1000)      # flag of all other steps
-
-        # History for the plots.  Every transition (s, a, s') the agent makes gets a row number (a slot) the first time
-        # it is made; s and s' are state indices of state_space.  The network itself does not use any of this.
-        state_space = DiscreteStateSpace(env, args.env_id)
-        max_transitions = state_space.size * num_actions        # with a fixed layout an action leads from s to one s'
-        slot_of_transition = {}                                                             # (s, a, s') -> slot
-        transitions = np.full((max_transitions, 3), -1, dtype=np.int64)                     # s, a, s' of every slot
-        transition_observations = np.zeros((max_transitions, observation_dim), dtype=np.float32)   # observation of s of every slot
-        transition_next_observations = np.zeros((max_transitions, observation_dim), dtype=np.float32)   # observation of s' of every slot
-        transition_visits = np.zeros(max_transitions, dtype=np.int64)                       # how often every slot was made
-        # one entry per snapshot (every LOG_INTERVAL steps): the sigmoid output and the flag of every slot, and the visits
-        history_steps, history_probabilities, history_flags, history_visits = [], [], [], []
+        penalty_net = TransitionPenaltyNetwork(observation_dim, HIDDEN_SIZE).to(device)
+        penalty_optimizer = torch.optim.Adam(penalty_net.parameters(), lr=PENALTY_LR)
+        transition_table = TransitionTable(num_actions)
+        print(f"[{args.exp_name}] learned penalty: MLP with {observation_dim} inputs (s - s' as observations of {observation_dim} values), "
+              f"two hidden layers of {HIDDEN_SIZE} units and 1 output in (0, 1), rounded to the penalty 0 or 1 of the transition")
+        # Turns.  The Q-network trains alone until the agent has reached the goal once: until then every original
+        # reward is negative and nothing tells good actions from bad ones.  From then on the two networks take turns
+        # of TURN_EPISODES episodes each (penalty network first): in a Q-network turn the penalty network is frozen,
+        # in a penalty turn the Q-network is frozen, so that argmax_a [Q(s, a) - penalty(s, s'_a)] changes for one
+        # reason at a time.  The turns last while epsilon decays: the penalty network learns from the random actions
+        # of that phase (a greedy step only repeats what the Q-network believes, and its gradient then slowly flags
+        # every alternative).  Once epsilon has reached its end value the penalty network is frozen and the
+        # Q-network trains at every step again.
+        goal_reached_once = False
+        episodes_in_turn = 0
+        last_penalty_loss = float("nan")            # loss of the last policy-gradient step of the penalty network, for metrics.csv
+        recent_rating_moved = deque(maxlen=1000)    # the network's output (0 to 1) for recent transitions that changed the observation
+        recent_argmax_changed = deque(maxlen=1000)  # 1 / 0 per greedy choice: the penalties changed the argmax of the Q-values
+        # s_t, a_t, the original reward r_t and s_{t+1} of the episode in progress, for the policy-gradient step at its end
+        episode_observations, episode_actions, episode_rewards, episode_next_observations = [], [], [], []
 
     # ---- counters ----
     # How often each action was taken in each (x, y, direction), split by task stage:
@@ -406,7 +492,14 @@ def train(args, double_dqn, penalty_type):
             action = env.action_space.sample()
         else:
             with torch.no_grad():
-                q_values = q_net(torch.tensor(observation, dtype=torch.float32, device=device).unsqueeze(0))    # (1, num_actions)
+                observation_tensor = torch.tensor(observation, dtype=torch.float32, device=device).unsqueeze(0)
+                q_values = q_net(observation_tensor)                                                            # (1, num_actions)
+                if learned_penalty:
+                    # a = argmax_a [ Q(s, a) - penalty(s, s'_a) ]: the Q-values are learned from the original reward,
+                    # the penalty of every action comes from the change its last outcome s'_a made to the observation
+                    penalties = penalties_of_all_actions(penalty_net, transition_table, observation[None], device)   # (1, num_actions)
+                    recent_argmax_changed.append(float(torch.argmax(q_values - penalties).item() != torch.argmax(q_values).item()))
+                    q_values = q_values - penalties
                 action = int(torch.argmax(q_values, dim=1).item())
 
         # ---- count the (state, action) pair ----
@@ -424,8 +517,6 @@ def train(args, double_dqn, penalty_type):
             state_action_counts_last_half[agent_x, agent_y, agent_direction, action, stage] += 1
         if global_step >= args.total_timesteps * 0.75:
             state_action_counts_last_quarter[agent_x, agent_y, agent_direction, action, stage] += 1
-        if learned_penalty:
-            state_index = state_space.index(agent_x, agent_y, agent_direction, has_picked_key, has_opened_door)
 
         # ---- act ----
         next_observation, env_reward, terminated, truncated, _ = env.step(action)
@@ -433,31 +524,17 @@ def train(args, double_dqn, penalty_type):
 
         # ---- penalty of this transition (zero or negative), added to the reward the agent learns from ----
         if learned_penalty:
-            # r + PENALTY * flag: the penalty MLP reads the observation of s (and, for "learned_transition", of s'),
-            # and the head of the action taken gives sigmoid(logit) in (0, 1), rounded to the flag 0 or 1 (learned_penalty.py).
-            with torch.no_grad():
-                _, flags = penalty_net.probabilities_and_flags(torch.tensor(observation, device=device).unsqueeze(0),
-                                                               torch.tensor(next_observation, device=device).unsqueeze(0))   # (1, num_actions)
-            penalty_flag = float(flags[0, action].item())       # 0.0 or 1.0
-            penalty = PENALTY * penalty_flag                    # PENALTY (flag 1) or 0 (flag 0)
-            if observation_unchanged:
-                recent_flag_stuck.append(penalty_flag)
-            else:
-                recent_flag_moved.append(penalty_flag)
-
-            # bookkeeping for the plots: the slot of the transition (s, a, s'), registered the first time it is made
-            next_has_key, next_door_open = update_key_door_flags(env, has_picked_key, has_opened_door)
-            next_x, next_y = env.unwrapped.agent_pos
-            next_direction = env.unwrapped.agent_dir
-            next_state_index = state_space.index(next_x, next_y, next_direction, next_has_key, next_door_open)
-            transition = (state_index, action, next_state_index)
-            if transition not in slot_of_transition:
-                new_slot = len(slot_of_transition)
-                slot_of_transition[transition] = new_slot
-                transitions[new_slot] = transition
-                transition_observations[new_slot] = observation
-                transition_next_observations[new_slot] = next_observation
-            transition_visits[slot_of_transition[transition]] += 1
+            # The learned penalty filters the action choice above; the reward the Q-network learns from stays the
+            # original one.  The transition is remembered, so that the penalty of this action can be read next time.
+            penalty = 0.0
+            transition_table.add(observation, action, next_observation)
+            if not observation_unchanged:
+                with torch.no_grad():
+                    recent_rating_moved.append(float(penalty_net(torch.tensor(observation - next_observation, device=device).unsqueeze(0)).item()))
+            episode_observations.append(observation)
+            episode_actions.append(action)
+            episode_rewards.append(float(env_reward))
+            episode_next_observations.append(next_observation)
         elif penalty_type == "stuck" and observation_unchanged:
             penalty = PENALTY                   # r + PENALTY whenever the observation does not change
         else:
@@ -468,14 +545,8 @@ def train(args, double_dqn, penalty_type):
         # ---- store the transition ----
         # `terminated` is stored, not `terminated or truncated`: when an episode is cut by the step limit, s' is an
         # ordinary state, so the TD target must still bootstrap from it.
-        if learned_penalty:
-            # The buffer keeps the TRUE reward; the MLP's current penalty is subtracted when the batch is sampled.
-            replay_buffer.add(observation, action, float(env_reward), next_observation, float(terminated))
-        else:
-            replay_buffer.add(observation, action, float(env_reward + penalty), next_observation, float(terminated))
+        replay_buffer.add(observation, action, float(env_reward + penalty), next_observation, float(terminated))
         episode_return += float(env_reward)                     # the original environment reward, never the shaped one
-        # For the learned penalty this uses the MLP as it was when the step was taken; training later asks the MLP
-        # again, as it is then.
         shaped_episode_return += float(env_reward + penalty)
         episode_length += 1
         observation = next_observation
@@ -488,6 +559,53 @@ def train(args, double_dqn, penalty_type):
             recent_goals.append(float(reached_goal))
             goal_rate = float(np.mean(recent_goals))
             best_goal_rate = max(best_goal_rate, goal_rate)
+
+            # ---- learned penalty: one policy-gradient step of the penalty network on this episode (penalty turns only) ----
+            if learned_penalty and penalty_turn:
+                # The penalty network is trained like a policy whose probabilities are the softmax of the numbers the
+                # agent takes the argmax of, Q(s, a) - penalty(s, s'_a).  The Q-values are plain numbers in it
+                # (stop-gradient): the only way to raise the probability of a good action is to lower its penalty, or
+                # to raise the penalties of the other actions.
+                observations_array = np.array(episode_observations)                                             # (T, observation_dim)
+                actions_tensor = torch.tensor(episode_actions, device=device)                                   # (T,)
+                with torch.no_grad():       # the Q-network judges the steps; this step does not train it
+                    q_values = q_net(torch.tensor(observations_array, device=device))                           # (T, num_actions)
+                    state_values = q_values.max(dim=1).values                                                   # (T,): V(s_t) = max_a Q(s_t, a)
+                    next_state_values = q_net(torch.tensor(np.array(episode_next_observations), device=device)).max(dim=1).values   # (T,): V(s_{t+1})
+                    if terminated:
+                        next_state_values[-1] = 0.0     # nothing follows the step onto the goal (an episode cut by the step limit goes on, as for the TD target)
+                    # Advantage of a_t: the one-step TD error of the original reward, r_t + gamma V(s_{t+1}) - V(s_t), with
+                    # the Q-network as critic.  It is about 0 for a step that did what the Q-network expected and negative
+                    # for a step that did worse.  A step that changes nothing has s_{t+1} = s_t, so its advantage is
+                    # -0.01 - (1 - gamma) V(s_t): negative in every state worth more than -0.2.
+                    advantages = torch.tensor(episode_rewards, device=device) + GAMMA * next_state_values - state_values   # (T,)
+                penalties = penalties_of_all_actions(penalty_net, transition_table, observations_array, device)   # (T, num_actions), with gradient
+                log_policy = torch.log_softmax(q_values - penalties, dim=1)                                     # (T, num_actions): log pi(. | s_t)
+                log_policy_taken = log_policy.gather(1, actions_tensor.unsqueeze(1)).squeeze(1)                 # (T,): log pi(a_t | s_t)
+                # Policy gradient: raise log pi(a_t | s_t) in proportion to the advantage of a_t.  The optimizer
+                # minimises, hence the minus sign; the mean over the steps lets long and short episodes count the same.
+                penalty_loss = -(advantages * log_policy_taken).mean()
+                penalty_optimizer.zero_grad()
+                penalty_loss.backward()
+                torch.nn.utils.clip_grad_norm_(penalty_net.parameters(), MAX_GRADIENT_NORM)
+                penalty_optimizer.step()
+                last_penalty_loss = float(penalty_loss.item())
+
+            if learned_penalty:
+                # whose turn comes next
+                if not goal_reached_once and reached_goal:
+                    goal_reached_once = True
+                    penalty_turn = True
+                    episodes_in_turn = 0
+                    progress_bar.write(f"[{args.exp_name}] first goal at step {global_step}: the penalty network takes its first turn")
+                elif goal_reached_once and global_step >= decay_steps:
+                    penalty_turn = False        # exploration is over: the penalty network stays as it is, the Q-network trains every step
+                elif goal_reached_once:
+                    episodes_in_turn += 1
+                    if episodes_in_turn == TURN_EPISODES:
+                        penalty_turn = not penalty_turn
+                        episodes_in_turn = 0
+                episode_observations, episode_actions, episode_rewards, episode_next_observations = [], [], [], []
 
             episode_writer.writerow({
                 "global_step": global_step,
@@ -518,18 +636,10 @@ def train(args, double_dqn, penalty_type):
             shaped_episode_return = 0.0
             episode_length = 0
 
-        # ---- one gradient step on a replay batch ----
-        if global_step > learning_starts and global_step % TRAIN_FREQUENCY == 0:
+        # ---- one gradient step on a replay batch (not in a turn of the penalty network) ----
+        if global_step > learning_starts and global_step % TRAIN_FREQUENCY == 0 and not penalty_turn:
             (batch_observations, batch_actions, batch_rewards, batch_next_observations,
              batch_terminated) = replay_buffer.sample(BATCH_SIZE)
-
-            if learned_penalty:
-                # First one meta-gradient step of the penalty MLP on the true rewards of this batch,
-                # then the batch is shaped with the MLP as it is now: r - rho, with rho = 0 or |PENALTY|.
-                penalty_trainer.update(q_net, target_net, batch_observations, batch_actions, batch_rewards,
-                                       batch_next_observations, batch_terminated, double_dqn)
-                with torch.no_grad():
-                    batch_rewards = batch_rewards - penalty_trainer.penalties(batch_observations, batch_actions, batch_next_observations)
 
             # TD target y = r + gamma * Q(s', a*) * (1 - terminated); no gradient flows through the target
             with torch.no_grad():
@@ -573,12 +683,14 @@ def train(args, double_dqn, penalty_type):
                 "mean_penalty": float(np.mean(recent_penalty)) if recent_penalty else 0.0,
             }
             if learned_penalty:
-                # The mean of 0 / 1 flags is the share of the recent stuck (moving) steps that were penalised.
-                # "" leaves the CSV cell empty while no step of that kind has been seen.
-                metric_row["penalised_share_stuck"] = float(np.mean(recent_flag_stuck)) if recent_flag_stuck else ""
-                metric_row["penalised_share_move"] = float(np.mean(recent_flag_moved)) if recent_flag_moved else ""
-                metric_row["head_loss"] = penalty_trainer.last_head_loss
-                metric_row["true_q_loss"] = penalty_trainer.last_true_q_loss
+                # The network's output (0 to 1; the penalty is 1 above 0.5) for a transition that changes nothing,
+                # which is the same for all of them (s - s' = 0), and its mean output for recent moving transitions
+                with torch.no_grad():
+                    metric_row["penalty_stuck"] = float(penalty_net(torch.zeros(1, observation_dim, device=device)).item())
+                # "" leaves the CSV cell empty while nothing of that kind has been seen
+                metric_row["penalty_move"] = float(np.mean(recent_rating_moved)) if recent_rating_moved else ""
+                metric_row["penalty_changed_action_share"] = float(np.mean(recent_argmax_changed)) if recent_argmax_changed else ""
+                metric_row["penalty_loss"] = last_penalty_loss         # nan until the first step of the penalty network
             metric_writer.writerow(metric_row)
             metric_file.flush()
             tensorboard.add_scalar("losses/td_loss", last_td_loss, global_step)
@@ -586,41 +698,12 @@ def train(args, double_dqn, penalty_type):
             tensorboard.add_scalar("losses/max_q", last_max_q, global_step)
             tensorboard.add_scalar("charts/epsilon", epsilon, global_step)
 
-        # ---- learned penalty: a snapshot for the plots, every LOG_INTERVAL steps and after the last step ----
-        if learned_penalty and (global_step % LOG_INTERVAL == 0 or global_step == args.total_timesteps - 1):
-            # Slots are handed out in order, so the transitions made so far are the first num_transitions slots;
-            # the slots after them stay 0 and are cut off when the history is saved.
-            num_transitions = len(slot_of_transition)
-            snapshot_probabilities = np.zeros(max_transitions, dtype=np.float32)
-            snapshot_flags = np.zeros(max_transitions, dtype=np.float32)
-            if num_transitions > 0:
-                slot_observations = torch.tensor(transition_observations[:num_transitions], device=device)
-                slot_next_observations = torch.tensor(transition_next_observations[:num_transitions], device=device)
-                slot_actions = torch.tensor(transitions[:num_transitions, 1], device=device).unsqueeze(1)       # (num_transitions, 1)
-                with torch.no_grad():
-                    probabilities, flags = penalty_net.probabilities_and_flags(slot_observations, slot_next_observations)   # (num_transitions, num_actions)
-                # of the num_actions heads, keep the one of the action of each slot
-                snapshot_probabilities[:num_transitions] = probabilities.gather(1, slot_actions).squeeze(1).cpu().numpy()
-                snapshot_flags[:num_transitions] = flags.gather(1, slot_actions).squeeze(1).cpu().numpy()
-            history_steps.append(global_step)
-            history_probabilities.append(snapshot_probabilities)
-            history_flags.append(snapshot_flags)
-            history_visits.append(transition_visits.copy())
-
     # ---- save ----
     torch.save(q_net.state_dict(), run_dir / "q_net.pt")
     if learned_penalty:
         torch.save(penalty_net.state_dict(), run_dir / "penalty_net.pt")
-        num_transitions = len(slot_of_transition)
-        np.savez_compressed(
-            run_dir / "penalty_history.npz",
-            steps=np.array(history_steps),                                                  # (num_snapshots,)
-            probabilities=np.stack(history_probabilities)[:, :num_transitions],             # (num_snapshots, num_transitions): sigmoid(logit)
-            scores=np.stack(history_flags)[:, :num_transitions],                            # same shape: the flag, 0 or 1; penalty = PENALTY * score
-            visits=np.stack(history_visits)[:, :num_transitions],                           # same shape; 0 = not made yet
-            transitions=transitions[:num_transitions],                                      # (num_transitions, 3): s, a, s'
-        )
-        print(f"[{args.exp_name}] learned penalty: the agent made {num_transitions} different transitions (s, a, s')")
+        transition_table.save(run_dir / "transition_table.npz")      # so that the plots can rebuild argmax_a [Q(s, a) - penalty(s, s'_a)]
+        print(f"[{args.exp_name}] learned penalty: the agent made {len(transition_table.next_observation_of)} different (state, action) pairs")
     np.save(run_dir / "state_action_counts.npy", state_action_counts)
     np.save(run_dir / "state_action_counts_last_half.npy", state_action_counts_last_half)
     np.save(run_dir / "state_action_counts_last_quarter.npy", state_action_counts_last_quarter)

@@ -1,6 +1,6 @@
-"""Training curves of all agents on one environment: episodic return, goal-reach rate and TD loss over the training
-steps, per seed and as the mean over seeds.  The other modes (--decay-comparison, --combine-all-runs,
---mean-reward-only, --per-seed-mean-reward-only) are described in the argument help."""
+"""Training curves of all agents on one environment: episodic return, goal-reach rate and the loss the agent logs (TD
+loss, or policy loss and entropy), per seed and as the mean over seeds.  The other modes (--decay-comparison,
+--combine-all-runs, --mean-reward-only, --per-seed-mean-reward-only) are described in the argument help."""
 
 import argparse
 import csv
@@ -19,11 +19,12 @@ AGENT_COLORS = {
     "ddqn_vqvae_masked":     "#ff7f0e",  # orange
     "ddqn_reward_shaping":   "#ff7f0e",  # orange
     "ddqn_learned_penalty":  "#2ca02c",  # green
-    "ddqn_learned_penalty_transition": "#9467bd",  # purple
     "dqn_baseline":          "#1f77b4",  # blue
     "dqn_reward_shaping":    "#ff7f0e",  # orange
     "dqn_vqvae_masked":      "#ff7f0e",  # orange
     "dqn_vanilla":           "#2ca02c",  # green
+    "pg_baseline":           "#1f77b4",  # blue
+    "pg_reward_shaping":     "#ff7f0e",  # orange
 }
 # Otherwise every experiment gets its own colour, in alphabetical order of the experiment names
 DISTINCT_COLORS = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f", "#bcbd22", "#17becf"]
@@ -31,13 +32,19 @@ DISTINCT_COLORS = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c56
 LINE_STYLES = ["-", "--", ":", "-."]
 
 # metric -> (plot title, y-axis label, y-axis limits, ending of the output file name)
-# episodic_return is the original environment reward; shaped_episodic_return adds the penalty the agent learns from.
+# episodic_return is the original environment reward; shaped_episodic_return is the return the agent is trained on
+# (original reward + penalty, for the DQN and the policy-gradient agents alike).
 METRICS = {
     "episodic_return": ("Episodic Return (original reward)", "Episodic Return", None, "episodic_return"),
-    "shaped_episodic_return": ("Shaped Episodic Return (original reward + penalty)", "Shaped Episodic Return", None, "shaped_return"),
+    "shaped_episodic_return": ("Shaped Episodic Return (what the agent is trained on)", "Shaped Episodic Return", None, "shaped_return"),
     "goal_reached":    ("Goal Reach Rate", "Goal Success Rate", (-0.05, 1.05), "goal_reach"),
     "td_loss":         ("TD Loss", "TD Loss", None, "td_loss"),
+    "policy_loss":     ("Policy Loss", "Policy Loss", None, "policy_loss"),
+    "entropy":         ("Policy Entropy", "Policy Entropy", None, "entropy"),
 }
+# These metrics are columns of metrics.csv (DQN agents log td_loss; policy-gradient agents log policy_loss and entropy).
+# All other metrics are columns of episodes.csv.
+STEP_METRICS = ["td_loss", "policy_loss", "entropy"]
 
 
 def load_runs(results_dir, env_id, exp_name_contains):
@@ -66,10 +73,10 @@ def load_runs(results_dir, env_id, exp_name_contains):
 
         # A run: its seed and total_timesteps, and the logged columns as lists.
         # episode_steps, episodic_return, shaped_episodic_return, goal_reached come from episodes.csv;
-        # metric_steps, td_loss from metrics.csv.
+        # metric_steps and the STEP_METRICS columns (td_loss, policy_loss, entropy) come from metrics.csv.
         run = {"seed": seed, "total_timesteps": config.get("total_timesteps", 200000),
                "episode_steps": [], "episodic_return": [], "shaped_episodic_return": [], "goal_reached": [],
-               "metric_steps": [], "td_loss": []}
+               "metric_steps": [], "td_loss": [], "policy_loss": [], "entropy": []}
 
         with open(run_dir / "episodes.csv", "r", encoding="utf-8") as episode_file:
             for row in csv.DictReader(episode_file):
@@ -95,15 +102,16 @@ def load_runs(results_dir, env_id, exp_name_contains):
                     if not row.get("global_step"):
                         continue
                     try:
-                        td_loss = float(row.get("td_loss", "nan"))
-                    except (ValueError, TypeError):
-                        td_loss = float("nan")
-                    try:
                         step = int(float(row["global_step"]))
                     except ValueError:
                         continue
                     run["metric_steps"].append(step)
-                    run["td_loss"].append(td_loss)
+                    for metric in STEP_METRICS:
+                        # NaN where the agent does not log this column (DQN: no policy_loss, policy gradient: no td_loss)
+                        try:
+                            run[metric].append(float(row.get(metric, "nan")))
+                        except (ValueError, TypeError):
+                            run[metric].append(float("nan"))
 
         # run folders are read in sorted order, so a later run of the same experiment and seed replaces the earlier one
         runs_by_exp_and_seed.setdefault(exp_name, {})[seed] = run
@@ -144,13 +152,13 @@ def legend_label(exp_name):
     elif "dqn_vqvae_masked" in label:
         label = label.replace("dqn_vqvae_masked", "RS-DQN (VQ-VAE Masked)")
     if "learned_penalty" in label:
-        # the longer name first, because it contains the shorter one
-        label = label.replace("ddqn_learned_penalty_transition", "LP-DDQN (input s, s', s - s')")
-        label = label.replace("ddqn_learned_penalty", "LP-DDQN (input s)")
+        label = label.replace("ddqn_learned_penalty", "LP-DDQN (learned penalty)")
     if "reward_shaping" in label:
         label = label.replace("ddqn_reward_shaping", "RS-DDQN").replace("dqn_reward_shaping", "RS-DDQN")
     elif "baseline" in label:
         label = label.replace("ddqn_baseline", "Baseline DDQN").replace("dqn_baseline", "Baseline DQN")
+    # policy-gradient agents (REINFORCE): no penalty, the manual stuck penalty
+    label = label.replace("pg_baseline", "Baseline PG").replace("pg_reward_shaping", "RS-PG (manual penalty)")
 
     # ddqn_baseline_decay_linear -> Baseline DDQN (linear)
     if "_decay_" in exp_name:
@@ -178,7 +186,8 @@ def plot_metric(runs_by_exp, env_id, output_path, rolling_window, metric, title_
     title, y_label, y_limits, _ = METRICS[metric]
     if mean_over_seeds:
         title = f"Mean {title}"
-    if metric != "td_loss" and not any(run[metric] for runs in runs_by_exp.values() for run in runs):
+    # np.isfinite: a run that does not log a metrics.csv column has only NaN in run[metric]
+    if not any(np.isfinite(run[metric]).any() for runs in runs_by_exp.values() for run in runs):
         return      # no run has logged this metric
     fig, ax = plt.subplots(figsize=(6.5, 4.2), dpi=300)
     total_timesteps = 200000        # right end of the x-axis; replaced by the value of the runs that are drawn
@@ -195,11 +204,14 @@ def plot_metric(runs_by_exp, env_id, output_path, rolling_window, metric, title_
         if not mean_over_seeds:
             # One curve per run: the rolling mean, with a band of +- half the rolling standard deviation
             for run_number, run in enumerate(runs):
-                if metric == "td_loss":
-                    steps, values = run["metric_steps"], run["td_loss"]
+                if metric in STEP_METRICS:
+                    # keep only the rows that hold a value: one NaN row (logged before the first gradient step)
+                    # would turn the rolling mean of the next rolling_window rows into NaN
+                    has_value = np.isfinite(run[metric])
+                    steps, values = np.array(run["metric_steps"])[has_value], np.array(run[metric])[has_value]
                 else:
                     steps, values = run["episode_steps"], run[metric]
-                if not values:
+                if not np.isfinite(values).any():      # an empty list, or only NaN: this agent does not log the metric
                     continue
                 rolling_mean = rolling(values, rolling_window, np.mean)
                 rolling_std = rolling(values, rolling_window, np.std)
@@ -214,11 +226,10 @@ def plot_metric(runs_by_exp, env_id, output_path, rolling_window, metric, title_
             last_step = 0
             for run in runs:
                 total_timesteps = run["total_timesteps"]
-                if metric == "td_loss":
-                    steps = np.array(run["metric_steps"])
-                    values = rolling(run["td_loss"], rolling_window, np.mean)
-                    has_loss = ~np.isnan(values)        # the loss is NaN until the first gradient step
-                    steps, values = steps[has_loss], values[has_loss]
+                if metric in STEP_METRICS:
+                    has_value = np.isfinite(run[metric])        # the loss is NaN until the first gradient step
+                    steps = np.array(run["metric_steps"])[has_value]
+                    values = rolling(np.array(run[metric])[has_value], rolling_window, np.mean)
                 elif not run[metric]:
                     continue
                 else:
@@ -243,7 +254,7 @@ def plot_metric(runs_by_exp, env_id, output_path, rolling_window, metric, title_
                 lower, upper = mean_curve - std_curve, mean_curve + std_curve
                 if metric == "goal_reached":        # a rate stays within [0, 1]
                     lower, upper = np.clip(lower, 0, 1), np.clip(upper, 0, 1)
-                elif metric == "td_loss":           # a squared error is never negative
+                elif metric in ("td_loss", "entropy"):      # a squared error and an entropy are never negative
                     lower = np.maximum(0, lower)
                 ax.fill_between(common_steps, lower, upper, color=color, alpha=0.15)
 
@@ -262,7 +273,7 @@ def plot_metric(runs_by_exp, env_id, output_path, rolling_window, metric, title_
 
 
 def plot_all_metrics(runs_by_exp, env_id, output_prefix, rolling_window, title_suffix, mean_over_seeds):
-    """One figure per metric: <output_prefix>_episodic_return.png, _shaped_return.png, _goal_reach.png and _td_loss.png."""
+    """One figure per metric of METRICS that at least one run has logged, e.g. <output_prefix>_episodic_return.png."""
     for metric in METRICS:
         file_ending = METRICS[metric][3]
         plot_metric(runs_by_exp, env_id, Path(f"{output_prefix}_{file_ending}.png"), rolling_window, metric, title_suffix, mean_over_seeds)
@@ -361,7 +372,7 @@ def main():
                                  args.rolling_window, f" | Best Baseline vs Best Shaped (Seed {seed})", mean_over_seeds=False)
         return
 
-    print(f"Found DQN seeds: {seeds} for {args.env_id}")
+    print(f"Found seeds: {seeds} for {args.env_id}")
     for seed in seeds:
         plot_all_metrics(select_seed(runs_by_exp, seed), args.env_id, f"{file_prefix}_comparison_seed{seed}",
                          args.rolling_window, f" | Seed {seed}", mean_over_seeds=False)

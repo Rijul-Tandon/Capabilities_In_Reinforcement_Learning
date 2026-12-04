@@ -2,11 +2,13 @@
 
 This document explains how the code in this repository works: the reinforcement-learning setting, the environments,
 how states and actions become vectors, the DQN / Double DQN agent, the penalties that discourage useless actions
-("masking"), and the GitHub workflows that run the experiments. The [README](README.md) gives the short overview and
-the commands.
+("masking"), the policy-gradient (REINFORCE) agents, and the GitHub workflows that run the experiments. The
+[README](README.md) gives the short overview and the commands.
 
-All MiniGrid hyperparameters live in the configuration section at the top of
-[`src/dqn_common.py`](src/dqn_common.py). The values quoted here are copies of those constants.
+The MiniGrid hyperparameters of the DQN agents live in the configuration section at the top of
+[`src/dqn_common.py`](src/dqn_common.py). The settings that only the policy-gradient agents have live in the one at
+the top of [`src/pg_common.py`](src/pg_common.py), which imports the shared ones from `dqn_common.py`. The values
+quoted here are copies of those constants.
 
 ## Contents
 
@@ -19,9 +21,10 @@ All MiniGrid hyperparameters live in the configuration section at the top of
 7. [The agents](#7-the-agents)
 8. [The learned penalty](#8-the-learned-penalty)
 9. [Masking](#9-masking)
-10. [GitHub workflows and the HPC launcher](#10-github-workflows-and-the-hpc-launcher)
-11. [Outputs](#11-outputs)
-12. [File map](#12-file-map)
+10. [Policy-gradient agents](#10-policy-gradient-agents)
+11. [GitHub workflows and the HPC launcher](#11-github-workflows-and-the-hpc-launcher)
+12. [Outputs](#12-outputs)
+13. [File map](#13-file-map)
 
 ---
 
@@ -31,16 +34,20 @@ An agent wastes much of its exploration on actions that do nothing useful in the
 wall, "picking up" when nothing is in front of it, two buttons that have the same effect. The project studies how an
 agent can learn which actions are useless in which state, and how to steer it away from them.
 
-In every experiment here the steering is done through the **reward**: a useless transition receives a negative
-penalty, so its Q-value drops and the greedy policy stops choosing it. The agents differ in where the penalty comes
-from:
+In the DQN experiments the steering is done through a **penalty**. With the manual rule a useless transition
+receives a negative reward, so its Q-value drops and the greedy policy stops choosing it; the learned penalty is
+instead subtracted from the Q-values at the moment the agent chooses its action. The policy-gradient agents have no
+Q-values; there the shaping changes the weight an action gets in the policy-gradient loss. The agents differ in
+where the penalty comes from:
 
 | Source of the penalty | Agent | Script |
 |---|---|---|
 | none | Double DQN baseline | `src/ddqn_baseline.py` |
 | a fixed rule: the observation did not change | reward-shaped Double DQN | `src/ddqn_reward_shaping.py` |
-| a small neural network trained on the true reward | learned-penalty Double DQN | `src/ddqn_learned_penalty.py` |
+| a second network that reads the change $s - s'$ of a transition, trained by a policy gradient on the original reward with the Q-network as critic; it filters the Q-values instead of entering the reward | learned-penalty Double DQN | `src/ddqn_learned_penalty.py` |
 | a VQ-VAE: the discrete code of the state did not change | VQ-VAE "masked" agents | `src/dqn_vqvae_masked.py`, `src/dqn_atari_vqvae_masked.py` |
+| none | policy-gradient (REINFORCE) baseline | `src/pg_baseline.py` |
+| a fixed rule: the observation did not change | reward-shaped policy gradient | `src/pg_reward_shaping.py` |
 
 ---
 
@@ -48,7 +55,8 @@ from:
 
 **Markov decision process.** At every step the agent is in a state $s$, takes an action $a$, receives a reward $r$
 and moves to a next state $s'$. The return is the discounted sum of rewards
-$G = r_0 + \gamma r_1 + \gamma^2 r_2 + \dots$ with discount factor $\gamma$ (0.95 on MiniGrid).
+$G = r_0 + \gamma r_1 + \gamma^2 r_2 + \dots$ with discount factor $\gamma$ (0.95 for the DQN agents on MiniGrid;
+the policy-gradient agents sum the rewards without a discount).
 
 **Q-function.** $Q(s, a)$ is the expected return when taking action $a$ in state $s$ and acting greedily afterwards.
 The optimal Q-function satisfies the Bellman equation
@@ -80,9 +88,21 @@ $$a^* = \arg\max_{a'} Q_\theta(s', a'), \qquad y = r + \gamma \, (1 - \text{term
 
 The online network selects the action and the target network evaluates it, which removes most of the bias.
 
+**Policy gradient (REINFORCE)** (the `pg_*.py` scripts). Instead of learning $Q$, a network gives the probability
+$\pi_\theta(a \mid s)$ of every action directly, and the agent samples its actions from it. For an episode of $T$
+steps, the gradient of the expected sum of rewards $J$ is estimated by
+
+$$\nabla_\theta J \approx \sum_{t=0}^{T-1} \nabla_\theta \log \pi_\theta(a_t \mid s_t) \, \sum_{k=t}^{T-1} r_k$$
+
+The inner sum is the reward-to-go of step $t$: an action is weighted by the rewards that followed it, because the
+rewards received before it cannot have been caused by it. A step along this gradient raises the probability of an
+action whose reward-to-go was positive and lowers it when the reward-to-go was negative. There is no replay buffer,
+no target network and no epsilon; [section 10](#10-policy-gradient-agents) gives the details.
+
 **Terminated versus truncated.** An episode ends either because the goal was reached (`terminated`) or because the
 step limit was hit (`truncated`). Only `terminated` is stored in the buffer: when an episode is cut by the step limit,
-$s'$ is an ordinary state and the target must still bootstrap from it.
+$s'$ is an ordinary state and the target must still bootstrap from it. The policy-gradient agents do not bootstrap:
+for them both kinds of ending close the episode, and the rewards are summed up to its last step.
 
 ---
 
@@ -96,14 +116,15 @@ The main experiments use two [MiniGrid](https://minigrid.farama.org/) grid world
 | `MiniGrid-DoorKey-{6x6, 8x8, 10x10}-v0` | A wall with a locked door splits the room. Pick up the key, open the door, reach the goal. | left, right, forward, pickup, toggle |
 
 MiniGrid ships only some of these sizes. `dqn_common.py` registers the missing ones
-(`Empty-Random-8x8`, `Empty-Random-10x10`, `DoorKey-10x10`) with gymnasium when it is imported.
+(`Empty-Random-8x8`, `Empty-Random-10x10`, `DoorKey-10x10`) with gymnasium when it is imported. `pg_common.py`
+imports it and builds its environment with the same `make_env`.
 
 **Grid size.** The size counts the outer wall ring, so a 6×6 grid has a 4×4 interior. Coordinates $(x, y)$ start at
 the top-left corner; $x$ grows to the right and $y$ grows downwards.
 
 **Fixed layout.** With `--fixed-layout` the environment is reset with the same seed at the start of every episode,
 so the walls, the key, the door and the agent's start cell are identical in every episode of a run. Different seeds
-give different layouts. All three GitHub workflows use this flag. Without it the layout changes every episode.
+give different layouts. All four GitHub workflows use this flag. Without it the layout changes every episode.
 
 **Episode step limit.** MiniGrid's own limit is kept (`--max-steps -1`):
 
@@ -123,7 +144,8 @@ by one that depends only on the transition:
 
 An episode that never reaches the goal on DoorKey 10×10 therefore returns $1000 \times (-0.01) = -10$. This is the
 **original** (environment) reward. Penalties are added on top of it only for learning; see
-[section 7](#7-the-agents).
+[section 7](#7-the-agents). The shaped policy-gradient agent changes the weight of an action instead, also only for
+learning; see [section 10](#10-policy-gradient-agents).
 
 ---
 
@@ -142,7 +164,8 @@ MiniGrid has seven actions. `MiniGridActionSubsetWrapper` gives the agent only t
 | 5 | `toggle` | open or close the door in front | – | 4 |
 | 6 | `done` | unused | – | – |
 
-The Q-network has one output per agent action: 3 in Empty, 5 in DoorKey. `--action-set full` gives all seven.
+The Q-network has one output per agent action: 3 in Empty, 5 in DoorKey. `--action-set full` gives all seven. The
+policy network of the policy-gradient agents has the same outputs, one logit per agent action.
 
 The agent's **direction** is a number 0–3: 0 = East (right), 1 = South (down), 2 = West (left), 3 = North (up).
 `left` lowers it by one and `right` raises it by one, modulo 4.
@@ -154,8 +177,9 @@ front, `toggle` with no door in front. These are the "useless" transitions the p
 
 ## 5. States and their vector representations
 
-The code uses two different representations of the same state: a dense observation vector for the Q-network, and a
-small discrete description for the learned penalty and the plots.
+The Q-network reads a dense observation vector, built as follows. The policy network of the policy-gradient agents
+reads the same vector, and the penalty network of the learned-penalty agent reads the difference of two of them
+([section 8](#8-the-learned-penalty)).
 
 ### 5.1 Observation vector (input of the Q-network)
 
@@ -207,40 +231,7 @@ The last four entries are `[0, 0, 0, 1]`: direction 3, North.
 Whether the agent carries the key is not a separate entry. It shows indirectly: the key disappears from the grid
 once it is picked up, and the door's state changes when it is opened.
 
-### 5.2 Discrete state (learned penalty and plots)
-
-`DiscreteStateSpace` in [`src/learned_penalty.py`](src/learned_penalty.py) describes a state by the facts that
-matter for the task:
-
-- Empty: $s = (x, y, \text{direction})$
-- DoorKey: $s = (x, y, \text{direction}, \text{key picked}, \text{door opened})$
-
-and numbers the states from 0:
-
-```
-index = (x * height + y) * 4 + direction                    # Empty
-index = (index * 2 + key_picked) * 2 + door_opened          # DoorKey: two more binary digits
-```
-
-| Grid | Number of states, Empty ($W \cdot H \cdot 4$) | Number of states, DoorKey ($W \cdot H \cdot 16$) |
-|---|---|---|
-| 6×6 | 144 | 576 |
-| 8×8 | 256 | 1024 |
-| 10×10 | 400 | 1600 |
-
-The count includes wall cells, which the agent never occupies. `key picked` and `door opened` are "sticky" within an
-episode: once the key has been carried or the door has been open they stay true until the episode ends.
-
-The index is used only to record and plot the learned penalty. The penalty network itself does not receive it:
-its input is the observation vector of [section 5.1](#51-observation-vector-input-of-the-q-network).
-
-Worked example, DoorKey 6×6, state $(x{=}1, y{=}4, \text{direction}{=}3, \text{no key}, \text{door closed})$:
-
-```
-index = ((1 * 6 + 4) * 4 + 3) * 4 = 172
-```
-
-### 5.3 Task stage
+### 5.2 Task stage
 
 The plots split DoorKey into three stages, because the right action in a cell depends on the stage:
 
@@ -260,7 +251,10 @@ The plots split DoorKey into three stages, because the right action in a cell de
 observation (112 / 196 / 304) -> Linear(256) -> ReLU -> Linear(256) -> ReLU -> Linear(number of actions)
 ```
 
-**Fixed hyperparameters:**
+The policy network of the policy-gradient agents ([section 10](#10-policy-gradient-agents)) has the same layers;
+its outputs are action logits instead of Q-values.
+
+**Fixed hyperparameters of the DQN agents:**
 
 | Setting | Value |
 |---|---|
@@ -282,41 +276,50 @@ observation (112 / 196 / 304) -> Linear(256) -> ReLU -> Linear(256) -> ReLU -> L
 | 8×8 | 500,000 | the first 50% | 0.01 |
 | 10×10 | 1,000,000 | the first 80% | 0.1 |
 
+The policy-gradient scripts call the same `parse_args`, so they train for the same number of steps. They have no
+epsilon, and the two epsilon columns do not apply to them.
+
 **One step of the loop** (`train` in `dqn_common.py`):
 
-1. Compute $\epsilon$ and choose an action epsilon-greedily from $Q_\theta$.
+1. Compute $\epsilon$ and choose an action epsilon-greedily from $Q_\theta$ (the learned-penalty agent first subtracts
+   its penalties, [section 8.2](#82-choosing-an-action)).
 2. Count the (cell, direction, action, stage) visit for the frequency plots.
 3. Step the environment and note whether the observation changed.
 4. Compute the penalty of the transition, depending on the agent ([section 7](#7-the-agents)).
 5. Store the transition in the replay buffer.
 6. At the end of an episode, write one row to `episodes.csv` and reset the environment.
-7. Every 10 steps, after the first 2,000: sample a batch, build the TD target, take one Adam step on the TD loss.
+7. Every 10 steps, after the first 2,000: sample a batch, build the TD target, take one Adam step on the TD loss
+   (the learned-penalty agent skips this during a turn of the penalty network, [section 8.3](#83-training-the-penalty-network-a-policy-gradient-with-the-q-values-held-fixed)).
 8. Every 264 steps: copy $Q_\theta$ into the target network.
 9. Every 1,000 steps: write one row to `metrics.csv`.
 
 **Reproducibility.** `--seed` seeds Python, NumPy, PyTorch and the environment's action sampler. The same seed also
-fixes the layout when `--fixed-layout` is set.
+fixes the layout when `--fixed-layout` is set. The policy-gradient agents sample their actions with PyTorch's
+random generator, which the same seed fixes.
 
 ---
 
 ## 7. The agents
 
-All MiniGrid agents share the loop above. An entry script only chooses the TD target and the penalty type.
+All DQN agents share the loop above. An entry script only chooses the TD target and the penalty type. The two
+policy-gradient agents have their own loop in `pg_common.py` ([section 10](#10-policy-gradient-agents)).
 
-| Script | TD target | Penalty added to the reward the agent learns from |
+| Script | TD target | Penalty |
 |---|---|---|
 | `random_agent.py` | – | – (uniformly random actions; the performance floor) |
 | `dqn_vanilla.py` | standard DQN | none |
 | `ddqn_baseline.py` | Double DQN | none |
-| `ddqn_reward_shaping.py` | Double DQN | `PENALTY` $= -1$ whenever the observation did not change |
-| `ddqn_learned_penalty.py` | Double DQN | `PENALTY` $\times$ flag, with a learned flag that is 0 or 1 |
-| `ddqn_learned_penalty_transition.py` | Double DQN | the same, but the flag is computed from the whole transition $(s, s', s - s')$ |
+| `ddqn_reward_shaping.py` | Double DQN | `PENALTY` $= -1$ added to the reward whenever the observation did not change |
+| `ddqn_learned_penalty.py` | Double DQN | none in the reward; the learned penalty $\rho(s, s'_a) \in \{0, 1\}$ is subtracted from the Q-values when the action is chosen ([section 8](#8-the-learned-penalty)) |
+| `pg_baseline.py` | – (REINFORCE, [section 10](#10-policy-gradient-agents)) | none |
+| `pg_reward_shaping.py` | – (REINFORCE) | `PENALTY` $= -1$ added to the reward whenever the observation did not change |
 
 **Two returns are logged for every episode.**
 
 - `episodic_return`: the sum of the original reward only. Agents are compared on this.
 - `shaped_episodic_return`: the sum of original reward plus penalty, which is what the agent is trained on. It
-  equals `episodic_return` for agents without a penalty.
+  equals `episodic_return` for agents without a penalty in the reward (this includes `ddqn_learned_penalty.py`
+  and `pg_baseline.py`).
 
 **The manual ("stuck") penalty.** `ddqn_reward_shaping.py` compares the observation before and after the step. If
 they are identical, the action had no effect, and $-1$ is added to the stored reward. It needs no knowledge of the
@@ -326,102 +329,140 @@ environment, but it can only detect transitions that change nothing at all.
 
 ## 8. The learned penalty
 
-`ddqn_learned_penalty.py` replaces the fixed rule by a network that decides, for every action in every state,
-whether the action is penalised. The code is in [`src/learned_penalty.py`](src/learned_penalty.py).
+`ddqn_learned_penalty.py` replaces the fixed rule of the manual penalty by a second network. It differs from the
+reward-shaped agent in three ways:
 
-### 8.1 The penalty network
+- The Q-network is trained on the **original** reward only, exactly as the baseline. A learned penalty is a number
+  that keeps changing while it is learned; mixed into the reward, it would stop the Q-network from ever settling on
+  the expected original return.
+- The penalty acts when the agent chooses its action: it is subtracted from the Q-values, as a filter on top of them.
+- The penalty network is trained by a policy gradient on the original reward, with the Q-network as critic, in
+  turns with the Q-network.
 
-`PenaltyNetwork` is a small multilayer perceptron:
+The code is in [`src/dqn_common.py`](src/dqn_common.py): the classes `TransitionPenaltyNetwork` and
+`TransitionTable`, the function `penalties_of_all_actions`, and the learned-penalty branches of `train`.
 
-```
-observation of s (112 / 196 / 304) -> Linear(32) -> ReLU -> Linear(32) -> ReLU -> Linear(number of actions) = one logit per action
-```
+### 8.1 The penalty network and the transition table
 
-The input is the observation vector the Q-network reads, with the same length and the same encoding. The action is
-not an input: every action has its own output ("head"), so the network answers for all actions of a state at once.
-
-$$p(s, a) = \sigma\big(\text{logit}_a(s)\big) \in (0, 1), \qquad \text{flag}(s, a) = \operatorname{round}\big(p(s, a)\big) \in \{0, 1\}$$
-
-$$\text{penalty}(s, a) = \texttt{PENALTY} \cdot \text{flag}(s, a), \qquad \texttt{PENALTY} = -1$$
-
-The flag is 1 when the sigmoid output is above 0.5 (a positive logit). Every penalty is therefore either 0 or $-1$.
-
-The weights start from Xavier-uniform values and the biases from zero. The starting logits are then scattered
-around 0, so about half of the (state, action) pairs start with flag 1.
-
-The hidden layers are shared by all states and actions, so an update made for one pair also changes the flags of
-similar states, including ones the agent has not visited yet.
-
-**Rounding and the gradient.** Rounding has a zero gradient everywhere, which alone would make the network
-untrainable. `probabilities_and_flags` therefore uses the straight-through estimator: the value passed on is the
-rounded flag, while the gradient is that of the sigmoid output $p(s, a)$.
-
-**Second version: the whole transition as input.** `ddqn_learned_penalty_transition.py` trains the same agent with
-a larger input of the penalty network (`PenaltyNetwork(..., with_next_state=True)`):
+**The penalty network** (`TransitionPenaltyNetwork`) reads the change that a transition made to the observation and
+gives one number in (0, 1); rounded, it is the penalty of that transition:
 
 ```
-[ observation of s | observation of s' | observation of s - observation of s' ] (3 × 112 / 196 / 304)
-    -> Linear(32) -> ReLU -> Linear(32) -> ReLU -> Linear(number of actions) = one logit per action
+observation of s - observation of s' (112 / 196 / 304) -> Linear(256) -> ReLU -> Linear(256) -> ReLU -> Linear(1) -> sigmoid = output in (0, 1)
 ```
 
-The third block is all zeros exactly when the action changed nothing, which is what the manual stuck penalty tests
-for. The outputs, the rounding and the training rule are unchanged. Because $s'$ is the state the action taken led
-to, only the head of that action is meaningful for a given input; the other heads are not used. The network is
-therefore evaluated after the environment step, and at replay time on the stored $(s, a, s')$.
+$$q_\eta(s, s') = \sigma\big(\text{logit}_\eta(s - s')\big) \in (0, 1), \qquad \rho_\eta(s, s') = \operatorname{round}\big(q_\eta(s, s')\big) \in \{0, 1\}$$
 
-The two versions run side by side in the learned-penalty workflow. `plot_learned_penalty.py` and
-`plot_penalty_explorer.py` take `--exp-name` to choose which of the two is drawn.
+- The input is the difference of two observation vectors of [section 5.1](#51-observation-vector-input-of-the-q-network).
+  It is all zeros exactly when the action changed nothing, which is what the manual penalty tests for; a move or a
+  turn changes a few entries.
+- The network has one output and never sees an action: it rates changes, it does not choose.
+- The penalty is the output rounded: 1 when the output is above 0.5 (the action is held back), else 0. A penalty
+  of 1 outweighs any difference between Q-values, which lie in $[-0.2, 1]$ (the discounted return of $-0.01$ per
+  step for ever is $-0.2$; the step onto the goal is worth $1$). The rounding matters: the Q-values of the actions
+  of one state differ by only 0.01 to 0.05, so an unrounded penalty would flip the choice with every small
+  difference the network makes between two ordinary moves. (That is what happened in a first version with the
+  unrounded output: the penalties of stuck and of moving transitions never separated, yet they changed the
+  greedy choice in 40 to 90 % of the steps and made the agent far worse than the baseline.) Rounding has a zero
+  gradient everywhere; the straight-through estimator is used: the value passed on is the rounded penalty, the
+  gradient is that of the output $q_\eta$.
+- The hidden layers start as the Q-network's do. The output layer starts with zero weights and the bias
+  `PENALTY_INITIAL_LOGIT` $= -2$, so every output starts at $\sigma(-2) = 0.12$ whatever its input, and every
+  penalty at 0: the untrained network leaves the agent's choices as they are.
 
-### 8.2 How the penalty enters learning
+**The transition table** (`TransitionTable`). The penalty of an action needs the state $s'_a$ it leads to, which is
+not known before the action is taken. The agent therefore remembers what every action did in every state it visited:
+after every step, the pair (observation of $s$, $a$) is mapped to the observation of $s'$. MiniGrid is deterministic,
+so a transition seen once is known for good. An action the agent has never taken in a state has no entry; its penalty
+is then 0, the most hopeful value, so that it is not held back from being tried. With a fixed layout the table holds
+at most (number of states) × (number of actions) entries. It is saved as `transition_table.npz`, so that the plots
+can rebuild the agent's choices.
 
-The replay buffer stores the **original** reward. When a batch is sampled, the penalty of each (state, action)
-pair is computed again from the network as it is at that moment and added to the reward. The agent's Q-values are
-learned from this shaped reward, and the agent acts on their argmax. A transition collected early in
-training is therefore always shaped by the current penalties, not by the ones that existed when it was collected.
+### 8.2 Choosing an action
 
-### 8.3 How the penalty network is trained
+$$a = \arg\max_a \big[\, Q_\theta(s, a) - \rho_\eta(s, s'_a) \,\big]$$
 
-The network is trained to maximise the **original** return, although the agent learns from the shaped reward. The
-original return depends on the penalties only through what the agent learns from them, so the gradient is taken
-through one learning step of the agent (a meta-gradient). `MetaGradientPenaltyTrainer.update` does this on every
-replay batch, before the agent's own update:
+with the same epsilon-greedy exploration as every other DQN agent. The Q-values judge the actions by the original
+return; the penalties hold back the actions whose last outcome the penalty network rates badly. The reward stored in
+the replay buffer and the TD target are the original ones, as for the baseline.
 
-1. **A critic of the original reward.** A second Q-network $Q_{\text{true}}$, with the same architecture as the
-   agent, is trained by Double DQN on the original reward alone.
+### 8.3 Training the penalty network: a policy gradient with the Q-values held fixed
 
-2. **One simulated step of the agent.** With $\rho$ the (positive) size of the penalty and $\alpha$ the agent's
-   learning rate, the agent's weights after one TD step on the shaped reward $r - \rho$ are
+argmax has no gradient. For training, the choice is read as a policy: the softmax of the same numbers,
 
-   $$\theta' = \theta - \alpha \, \nabla_\theta L_{\text{TD}}(\theta;\; r - \rho).$$
+$$\pi_\eta(a \mid s) = \operatorname{softmax}_a\big(Q_\theta(s, \cdot) - \rho_\eta(s, s'_\cdot)\big)$$
 
-   The step is computed without changing the agent, and it stays differentiable with respect to the weights of the
-   penalty network, which enter through $\rho$.
+The Q-values are plain numbers in it (stop-gradient): this loss never reaches the Q-network, and the only way the
+penalty network can raise the probability of an action is to lower its penalty, or to raise the penalties of the
+other actions of that state.
 
-3. **Objective.** The updated Q-values are turned into a policy with a softmax of temperature $\tau = 0.1$, and the
-   policy is scored by the critic of the original reward:
+**The objective** is the original return, and the Q-network is the critic that judges every step. At the end of an
+episode of $T$ steps (in penalty turns only, see below) every step gets as its advantage the one-step TD error of the
+original reward:
 
-   $$J = \mathbb{E}_s \left[ \sum_a \operatorname{softmax}\big(Q_{\theta'}(s, \cdot) / \tau\big)_a \; Q_{\text{true}}(s, a) \right]$$
+$$A_t = r_t + \gamma \, V_\theta(s_{t+1}) - V_\theta(s_t), \qquad V_\theta(s) = \max_a Q_\theta(s, a)$$
 
-   The penalty network takes one Adam step (learning rate `PENALTY_LR` = 0.0001) that increases $J$.
+with $V_\theta(s_{t+1}) = 0$ after the step onto the goal (an episode cut by the step limit goes on from $s_T$, as
+for the TD target). The advantage is about 0 for a step that did what the Q-network expected, and negative for a
+step that did worse. A step that changes nothing has $s_{t+1} = s_t$, so its advantage is
+$-0.01 - (1 - \gamma) \, V_\theta(s_t)$: negative in every state worth more than $-0.2$, whatever the Q-network's
+errors are. (A first version used REINFORCE's Monte-Carlo return $G_t$ with $V_\theta(s_t)$ as baseline. Early in a
+run the Q-network overestimates the poor policy by about 0.6, so every step had a strongly negative advantage and the
+penalties random-walked; the one-step error cancels that bias because both of its value terms come from the same
+network.)
 
-In words: a penalty is good if, after the agent learns from it, the agent prefers actions that the original reward
-rates highly.
+**The step** is one Adam step (learning rate `PENALTY_LR`, gradient clipped to norm 10) on the policy-gradient
+loss, averaged over the steps of the episode so that long and short episodes count the same:
 
-The gradient that reaches the penalty network is very small (about $10^{-8}$ per weight in a test run), so its Adam
-optimizer uses $\epsilon = 10^{-15}$ instead of the default $10^{-8}$, which would otherwise shrink the steps to
-almost nothing.
+$$L_{\text{penalty}}(\eta) = -\frac{1}{T} \sum_{t=0}^{T-1} A_t \, \log \pi_\eta(a_t \mid s_t)$$
+
+**What it does to one penalty.** The derivative of $\log \pi_\eta(a_t \mid s_t)$ with respect to the output
+$q_\eta$ of an action $a$ (through the straight-through estimator) is $-\big(1[a = a_t] - \pi_\eta(a \mid s_t)\big)$.
+A step with a negative advantage therefore raises the output of the action that was taken and lowers the outputs of
+the other actions of that state; a positive advantage does the opposite. Every transition that changes nothing has
+the same input (all zeros) and so the same output, which collects the pushes of every stuck step; once it passes
+0.5, every such action is held back at once. In the penalty turns the penalty network takes one step at the end of
+every episode, so the gradient is a sum over one episode only.
+
+**Turns.** Both networks change the agent's choice. If both were trained at once, a change of the choice could not
+be credited to either of them. So they are trained in turns:
+
+1. Until the agent has reached the goal once, only the Q-network is trained, as in the baseline: until then every
+   original reward is negative and nothing tells good actions from bad ones. The penalty network keeps its starting
+   weights, which do not change the choices.
+2. From the first goal on, while $\epsilon$ decays, the two networks take turns of `TURN_EPISODES` $= 10$ episodes
+   each, the penalty network first. In a penalty turn the Q-network takes no gradient step and the penalty network
+   takes one policy-gradient step at the end of every episode. In a Q-network turn the Q-network takes its usual
+   step every 10 environment steps and the penalty network is frozen.
+3. Once $\epsilon$ has reached its end value, the penalty network is frozen for good and the Q-network trains at
+   every step again, as the baseline does.
+
+The agent keeps acting, exploring and filling the replay buffer in both kinds of turn. During the decay the
+Q-network therefore gets about half the gradient steps of the baseline.
+
+**Why the penalty network stops learning with the exploration.** Its information comes from the random actions:
+a stuck action that is tried gets a negative advantage, which raises the shared output of all transitions that
+change nothing. A greedy step only repeats what the Q-network already believes, and its advantage is the
+Q-network's own small error. A policy gradient is maximised by a deterministic policy, and in return terms a
+sideways or backward move is as bad as a stuck one; so if training went on, the small consistent pushes would in
+time flag every alternative of the greedy path as well (in a test run without this rule the network ended with
+almost every move flagged, which leaves the choice to the Q-values again). The decay phase is long enough to learn
+the stuck rule, and the network is then kept.
 
 ### 8.4 What is recorded
 
-The training loop keeps a list of every transition $(s, a, s')$ the agent has made, with the observation of $s$.
-Every 1,000 steps, and once more after the last step, the network is evaluated on each of them: the sigmoid output
-of the head of action $a$ (`probabilities`) and the flag it rounds to (`scores`) are saved together with how often
-the transition has been made (`penalty_history.npz`). The static penalty maps and the interactive page are drawn
-from this file. $s'$ is recorded only so that the plots can tell what the action did (for example `forward` into a
-wall) and where the interactive page should move the agent; it is not an input of the network.
+`metrics.csv` has four extra columns for this agent, every 1,000 steps:
 
-`metrics.csv` also logs `penalised_share_stuck` and `penalised_share_move`: the share of the agent's recent steps
-with an unchanged (changed) observation whose flag was 1.
+| Column | Content |
+|---|---|
+| `penalty_stuck` | the network's output $q_\eta$ for the all-zero input: every transition that changes nothing has this output, and the penalty is 1 when it is above 0.5 |
+| `penalty_move` | the mean output $q_\eta$ of the agent's recent transitions that changed the observation |
+| `penalty_changed_action_share` | the share of the recent greedy choices in which $\arg\max_a [Q - \rho]$ differed from $\arg\max_a Q$ |
+| `penalty_loss` | the loss of the latest policy-gradient step |
+
+The run folder also holds `penalty_net.pt` and `transition_table.npz`. `plot_learned_penalty.py` draws the four
+columns over training; `plot_q_values.py` and `plot_state_action_freq.py` load the two files to show the choices
+the agent makes, $\arg\max_a [Q(s, a) - \rho(s, s'_a)]$, rather than the argmax of its Q-values alone.
 
 ---
 
@@ -436,13 +477,16 @@ depend on the state.
 
 **Soft masking through the reward.** No action is ever forbidden in a particular state. A useless transition
 instead receives a negative penalty, which lowers the Q-value of that action in that state until the greedy policy
-stops choosing it. The three penalty sources differ in how they decide that a transition is useless:
+stops choosing it (the learned penalty is subtracted from the Q-values at the moment of choice instead). The three
+penalty sources differ in how they decide that a transition is useless:
 
 | Method | Rule | Works on |
 |---|---|---|
 | Manual stuck penalty | the observation is unchanged | MiniGrid |
-| Learned penalty | a network trained on the original reward ([section 8](#8-the-learned-penalty)) | MiniGrid |
+| Learned penalty | a network reads the change $s - s'$ and is trained by a policy gradient on the original reward; it filters the Q-values ([section 8](#8-the-learned-penalty)) | MiniGrid |
 | VQ-VAE penalty | the discrete code of the state is unchanged | classic control, Atari |
+
+The policy-gradient agents of [section 10](#10-policy-gradient-agents) use the manual stuck penalty only.
 
 ### 9.1 VQ-VAE penalty for continuous states and pixels
 
@@ -486,27 +530,153 @@ LunarLander).
   [`src/dqn_atari_baseline.py`](src/dqn_atari_baseline.py) is the conventional benchmark on the game's minimal
   action set.
 
-In all penalised agents the logs report the original reward; the penalty changes only the reward stored for
+In all penalised agents the logs report the original reward; the penalty changes only the reward used for
 learning.
 
 ---
 
-## 10. GitHub workflows and the HPC launcher
+## 10. Policy-gradient agents
 
-The three workflows in `.github/workflows/` are started by hand (`workflow_dispatch`) from the Actions tab.
+The two policy-gradient agents do not learn Q-values: they learn the policy itself, with REINFORCE. The trainer
+is [`src/pg_common.py`](src/pg_common.py). The entry scripts call its `train` with a penalty type, and this is the
+only difference between the agents:
 
-**Inputs, common to all three:**
+| Script | `penalty_type` | Penalty added to the reward the policy learns from |
+|---|---|---|
+| `pg_baseline.py` | `"none"` | none: the policy maximises the original reward |
+| `pg_reward_shaping.py` | `"stuck"` | `PENALTY` $= -1$ whenever the observation did not change ($s - s' = 0$) |
+
+The environment, its reward, the action subset and the observation vector are those of sections 3 to 5.
+
+**Policy network** (`PolicyNetwork`): the layers of the Q-network
+([section 6](#6-the-q-network-and-the-training-loop))
+
+```
+observation (112 / 196 / 304) -> Linear(256) -> ReLU -> Linear(256) -> ReLU -> Linear(number of actions) = one logit per action
+```
+
+The outputs are logits, not Q-values. The policy is their softmax:
+
+$$\pi_\theta(a \mid s) = \operatorname{softmax}\big(\text{logits}_\theta(s)\big)_a$$
+
+**Choosing an action.** Every action is sampled from $\pi_\theta(\cdot \mid s)$, at every step of training. There
+is no epsilon and no argmax: the agent explores because its actions are drawn at random from the policy.
+
+**The shaped reward.** The agent learns from whole episodes. Let an episode have $T$ steps, with state $s_t$,
+action $a_t$, next state $s_{t+1}$ and original reward $r_t$ at step $t = 0, \dots, T-1$. Every step also gets a
+penalty $p_t$, which is zero or negative:
+
+| Agent | $p_t$ |
+|---|---|
+| `pg_baseline.py` | $0$ |
+| `pg_reward_shaping.py` | $-1$ if the observation of $s_{t+1}$ equals that of $s_t$, else $0$ |
+
+The shaped reward of a step is $r_t + p_t$. The $-1$ is the constant `PENALTY` of `dqn_common.py`, the same number
+as for the DQN agents.
+
+**The weight of an action.** $w_t$ is the number that multiplies $\log \pi_\theta(a_t \mid s_t)$ in the loss. It is
+the shaped reward-to-go: the sum of the shaped rewards from step $t$ to the end of the episode,
+
+$$w_t = \sum_{k=t}^{T-1} (r_k + p_k)$$
+
+For `pg_baseline.py` every $p_k$ is 0 and $w_t$ is the reward-to-go of the original reward.
+
+**The estimator.** One gradient step uses $N = 8$ finished episodes (`EPISODES_PER_UPDATE`), all sampled with the
+current policy. With $T_i$ the length of episode $i$ and $s_t^{(i)}$, $a_t^{(i)}$, $w_t^{(i)}$ its states, actions
+and weights, the policy gradient is estimated by
+
+$$\nabla_\theta J \approx \frac{1}{N} \sum_{i=1}^{N} \sum_{t=0}^{T_i-1} w_t^{(i)} \, \nabla_\theta \log \pi_\theta\big(a_t^{(i)} \mid s_t^{(i)}\big)$$
+
+The optimizer minimises, so the loss is minus that sum, with the log-probability in place of its gradient:
+
+$$L(\theta) = -\frac{1}{N} \sum_{i=1}^{N} \sum_{t=0}^{T_i-1} w_t^{(i)} \, \log \pi_\theta\big(a_t^{(i)} \mid s_t^{(i)}\big)$$
+
+The weights are plain numbers: no gradient flows through them. The sum is divided by the number of episodes $N$,
+not by the number of steps.
+
+**The objective behind each weight.** The estimator estimates the gradient of the expected sum of the shaped
+reward:
+
+$$J(\theta) = \mathbb{E}_{\pi_\theta}\left[\, \sum_{t=0}^{T-1} (r_t + p_t) \,\right]$$
+
+For `pg_baseline.py` this is the expected sum of the original reward. The environment itself is unchanged, and the
+logs report the original reward for both agents.
+
+**What the method leaves out.** The estimator is the plain reward-to-go formula. On purpose it has none of the
+usual additions:
+
+- **No baseline.** Nothing is subtracted from $w_t$ (no value network and no batch mean), so the weights enter the
+  loss exactly as defined above.
+- **No discount.** $R_t$ is a plain sum; the $\gamma$ of the DQN agents is not used. The sum is finite because
+  every episode ends at the step limit at the latest.
+- **No entropy bonus.** The loss has no entropy term. The entropy of the policy is only logged.
+- **No replay buffer.** The estimator holds only for episodes sampled with the current policy, so the steps of the
+  $N$ episodes are used for one gradient step and then discarded.
+- **No target network and no bootstrapping.** The weights are built from the rewards actually received, never from
+  an estimate of the value of a next state. An episode that is cut by the step limit is therefore treated like any
+  other: its sums stop at its last step.
+
+### 10.1 Settings, training loop and logs
+
+**Settings.** The first two are decided in the configuration section of `pg_common.py`. The others are shared
+with the DQN agents and decided in `dqn_common.py`.
+
+| Setting | Value |
+|---|---|
+| Learning rate (Adam), `POLICY_LEARNING_RATE` | 0.001 |
+| Episodes per gradient step $N$, `EPISODES_PER_UPDATE` | 8 |
+| Penalty, `PENALTY` (`pg_reward_shaping.py`) | -1.0 |
+| Hidden layers, `HIDDEN_SIZE` | 2 layers of 256 units |
+| Gradient clipping, `MAX_GRADIENT_NORM` | norm 10 |
+| Interval of `metrics.csv`, `LOG_INTERVAL` | 1,000 steps |
+| Training steps (`parse_args`) | 200,000 on 6×6, 500,000 on 8×8, 1,000,000 on 10×10 |
+
+**One step of the loop** (`train` in `pg_common.py`):
+
+1. Sample an action from $\pi_\theta(\cdot \mid s)$. No gradient is kept at this point.
+2. Count the (cell, direction, action, stage) visit for the frequency plots.
+3. Step the environment and note whether the observation changed.
+4. Set the penalty $p_t$ of the step: 0, or the manual rule.
+5. Append $s_t$, $a_t$, $r_t$ and $p_t$ to the lists of the episode in progress.
+6. At the end of an episode: compute $w_t$ for all its steps, add the steps and their weights to the batch, write
+   one row to `episodes.csv` and reset the environment.
+7. After every 8 finished episodes: compute $\log \pi_\theta(a_t \mid s_t)$ for every step of the batch, this time
+   with its gradient, take one Adam step on $L$ with the gradient clipped to norm 10, and empty the batch.
+8. Every 1,000 steps: write one row to `metrics.csv`.
+
+Training stops after the fixed number of environment steps. The episode in progress at that moment, and finished
+episodes that still wait for a full batch, are not used.
+
+**What is logged.** Each run writes its folder ([section 12](#12-outputs)) with these files:
+
+| File | Content |
+|---|---|
+| `config.json` | the settings of `parse_args` without the two epsilon settings, and `hidden_size`, `policy_learning_rate`, `episodes_per_update`, `penalty` and `penalty_type` (`none` or `stuck`) |
+| `episodes.csv` | one row per episode: `global_step`; `episodic_return`, the sum of the original reward; `shaped_episodic_return` $= w_0$, the sum of the original reward and the penalties (equal to `episodic_return` for `pg_baseline.py`); `episodic_length` $= T$; `goal_reached`, 1 when the last reward of the episode was positive |
+| `metrics.csv` | one row per 1,000 steps: `global_step`; `policy_loss`, the loss $L$ of the latest gradient step; `entropy`, the entropy of $\pi_\theta(\cdot \mid s_t)$ averaged over the steps of that batch ($\ln$ of the number of actions for a uniform policy, 0 for a deterministic one); `mean_weight`, the mean of $w_t$ over that batch; `stuck_rate`, the share of the last 1,000 steps with an unchanged observation; `mean_penalty`, the mean penalty of the last 1,000 steps |
+| `policy_net.pt` | the trained policy network |
+| `state_action_counts.npy`, `state_action_counts_last_half.npy`, `state_action_counts_last_quarter.npy` | how often each action was taken in each (cell, direction, stage): whole training, last half, last quarter |
+
+`policy_loss`, `entropy` and `mean_weight` are `nan` in the rows written before the first gradient step.
+
+---
+
+## 11. GitHub workflows and the HPC launcher
+
+The four workflows in `.github/workflows/` are started by hand (`workflow_dispatch`) from the Actions tab.
+
+**Inputs, common to all four:**
 
 | Input | Meaning | Default |
 |---|---|---|
 | `grid_size` | 6x6, 8x8 or 10x10; applied to both environments | 6x6 |
 | `num_seeds` | seeds 1 … N are run | 3 |
 | `max_steps` | episode step limit; -1 keeps MiniGrid's own | -1 |
-| `interactive_page` | learned-penalty workflow only: also build the interactive page of every seed | unticked |
 
 Training length and exploration follow from the grid size inside `dqn_common.py`; they are not workflow inputs.
+The policy-gradient scripts take their training length from the same place and have no exploration schedule.
 
-**Structure, common to all three:**
+**Structure, common to all four:**
 
 1. `seeds`: turns `num_seeds` into the list of seeds.
 2. `train`: one job per (agent, environment, seed), all in parallel, each run with `--fixed-layout`. Every job
@@ -517,28 +687,33 @@ Training length and exploration follow from the grid size inside `dqn_common.py`
 | Workflow | Agents trained | Plots written to |
 |---|---|---|
 | `run_experiments.yml` | Double DQN baseline, reward shaping | `plots/plots_<env>_<grid>_<timestamp>/` |
-| `run_learned_penalty_experiments.yml` | baseline, reward shaping, learned penalty (input s), learned penalty (input s, s', s - s') | `plots/plots_learned_penalty_<env>_<grid>_<timestamp>/` |
-| `run_q_value_visualization.yml` | baseline, reward shaping | `plots/visualizing_q_values_<grid>_<timestamp>/<env>/` |
+| `run_learned_penalty_experiments.yml` | Double DQN baseline, reward shaping, learned penalty | `plots/plots_learned_penalty_<env>_<grid>_<timestamp>/` |
+| `run_policy_gradient_experiments.yml` | policy-gradient baseline, manual penalty (no DQN agent) | `plots/plots_policy_gradient_<env>_<grid>_<timestamp>/` |
+| `run_q_value_visualization.yml` | Double DQN baseline, reward shaping | `plots/visualizing_q_values_<grid>_<timestamp>/<env>/` |
+
+The policy-gradient workflow is `run_experiments.yml` with the two REINFORCE agents in place of the DQN agents: the
+same environments, seeds, training length and fixed layout. Its results hold no DQN run, so every plot it writes
+shows the two policy-gradient agents only, labelled "Baseline PG" and "RS-PG (manual penalty)".
 
 **Plot folders:**
 
 | Folder | Script | Content |
 |---|---|---|
-| `reward_comparison/` | `plot_comparison.py`, `plot_state_action_freq.py` | original return, shaped return, goal rate and TD loss over training, per seed and as the mean over seeds; evaluation heat maps of visited cells and preferred actions |
-| `visualizing_q_values*/` | `plot_q_values.py` | $\max_a Q(s, a)$ of two agents for every cell, facing direction and task stage |
+| `reward_comparison/` | `plot_comparison.py`, `plot_state_action_freq.py` | original return, shaped return, goal rate and TD loss over training, per seed and as the mean over seeds; evaluation heat maps of visited cells and preferred actions (the learned-penalty agent acts by $\arg\max_a [Q - \rho]$ in them, as in training) |
+| `visualizing_q_values*/` | `plot_q_values.py` | $\max_a Q(s, a)$ of two agents for every cell, facing direction and task stage; for the learned-penalty agent the action written in a cell is the one it takes, $\arg\max_a [Q(s, a) - \rho(s, s'_a)]$ |
 | `action_freq/` | `plot_training_action_freq.py` | JSON report of the useless actions taken during training |
-| `learned_penalty/`, `learned_penalty_transition/` (one per learned-penalty agent) | `plot_learned_penalty.py`, `plot_penalty_explorer.py` | the share of stuck and moving steps penalised over training, the trained flag of every action on the grid, and (only when the workflow's `interactive_page` box is ticked) one interactive page per seed |
+| `learned_penalty/` | `plot_learned_penalty.py` | the learned penalty over training: the network's output for a transition that changes nothing and for the moving transitions, with the 0.5 line above which the penalty is 1 (`learned_penalty_values.png`), how often it changed the agent's action (`learned_penalty_changed_action_share.png`), its loss (`learned_penalty_loss.png`); the stuck rate and episode length of all agents (`stuck_rate_by_agent.png`, `episode_length_by_agent.png`) |
 | run folder root | `statistical_analysis.py` (`run_experiments.yml` only) | paired Wilcoxon signed-rank test, reward shaping against the baseline |
 
-**Penalty maps** (`<env>_penalty_transitions_seed<k>[_stage].png`): one figure per task stage, with one panel per
-facing direction of the agent. Each mark is one action the agent took in that state, coloured by its trained
-penalty: an arrow for `forward`, a bar for a blocked `forward`, a triangle for a turn, a diamond for `pickup`, a
-square for `toggle`. Nothing is averaged.
+**Plot folders of the policy-gradient workflow.** The same scripts are run on the two policy-gradient agents:
 
-**Interactive page** (`<env>_penalty_explorer_seed<k>.html`): a self-contained file to open in a browser. The agent
-starts in the run's start state and is walked by clicking the marks in its cell or with the keyboard. For the
-agent's current state the page lists every action with its penalty and how often the agent chose it, plots those
-penalties over training, and shows the return curves. A slider selects the training episode.
+| Folder | Script | Content |
+|---|---|---|
+| `reward_comparison/` | `plot_comparison.py` | original return, shaped return, goal rate, policy loss and policy entropy over training, per seed and as the mean over seeds; a figure is skipped when no run logged its metric, so no TD-loss figure is written |
+| `reward_comparison/` | `plot_learned_penalty.py` | stuck rate and episode length of the two agents over training (`stuck_rate_by_agent.png`, `episode_length_by_agent.png`); no learned-penalty agent runs here, so the penalty figures are not drawn |
+| `reward_comparison/` | `plot_state_action_freq.py --sample-actions` | heat maps of visited cells and actions of one evaluation episode per agent (`<env>_test_seed<k>_sampled.png`); the network is loaded from `policy_net.pt`, and with `--sample-actions` every action is sampled from the softmax of its outputs, as in training, instead of the argmax |
+| `visualizing_policy_manual_penalty/` | `plot_q_values.py --policy` | the manual-penalty agent next to the baseline: the most likely action and its probability $\max_a \pi(a \mid s)$ of the two agents for every cell, facing direction and task stage, and a bar chart of the mean of that probability; with `--policy` the script loads `policy_net.pt` and applies a softmax to the outputs, and the colour scale is fixed from 1 / number of actions (uniform policy) to 1 (deterministic policy) |
+| `action_freq/` | `plot_training_action_freq.py` | JSON report of the useless actions taken during training; `rs_pg_improvement` in it is measured against `pg_baseline` |
 
 **Atari on OzSTAR.** The Atari runs are too long for GitHub Actions. `hpc/ozstar/submit_atari_matrix.py` submits one
 SLURM GPU job per (game, agent, seed) for `ALE/DemonAttack-v5`, `ALE/BeamRider-v5`, `ALE/MsPacman-v5` and
@@ -546,37 +721,38 @@ SLURM GPU job per (game, agent, seed) for `ALE/DemonAttack-v5`, `ALE/BeamRider-v
 
 ---
 
-## 11. Outputs
+## 12. Outputs
 
 Each training run writes a folder `results/<env_id>__<agent>__<seed>__<timestamp>/`:
 
 | File | Content |
 |---|---|
 | `config.json` | every setting of the run |
-| `episodes.csv` | one row per episode: step, original return, shaped return, length, goal reached, epsilon |
-| `metrics.csv` | one row per 1,000 steps: TD loss, mean and maximum Q-value, share of steps with an unchanged observation, mean penalty; for the learned penalty also the share of steps penalised on unchanged and on changed observations and the two training losses |
-| `q_net.pt` | the trained Q-network |
+| `episodes.csv` | one row per episode: step, original return, shaped return, length, goal reached, epsilon (no epsilon column for the policy-gradient agents) |
+| `metrics.csv` | one row per 1,000 steps: TD loss, mean and maximum Q-value, share of steps with an unchanged observation, mean penalty; for the learned penalty also the network's output for a transition that changes nothing and its mean output for the moving transitions, the share of greedy choices the penalty changed and its loss ([section 8.4](#84-what-is-recorded)); for the policy-gradient agents instead: policy loss, entropy of the policy, mean weight, share of steps with an unchanged observation and mean penalty ([section 10](#10-policy-gradient-agents)) |
+| `q_net.pt` | the trained Q-network (DQN agents) |
+| `policy_net.pt` | policy-gradient agents only, in place of `q_net.pt`: the trained policy network |
 | `state_action_counts*.npy` | how often each action was taken in each (cell, direction, stage): whole training, last half, last quarter |
 | `penalty_net.pt` | learned penalty only: the trained penalty network |
-| `penalty_history.npz` | learned penalty only: the sigmoid output and the flag of every (state, action) pair tried, every 1,000 steps |
+| `transition_table.npz` | learned penalty only: the transition table, what every action did in every state the agent visited (the observations of $s$ and $s'$ of every (state, action) pair taken) |
 
 `results/` is not committed to the repository. The workflows commit only the `plots/` folder.
 
 ---
 
-## 12. File map
+## 13. File map
 
 | File | Role |
 |---|---|
-| `src/dqn_common.py` | configuration, environment wrappers, Q-network, replay buffer and training loop of all MiniGrid agents |
-| `src/dqn_vanilla.py`, `src/ddqn_baseline.py`, `src/ddqn_reward_shaping.py`, `src/ddqn_learned_penalty.py`, `src/ddqn_learned_penalty_transition.py` | entry scripts: each calls `train` with a TD target and a penalty type |
-| `src/learned_penalty.py` | discrete state space, penalty network and its meta-gradient trainer |
+| `src/dqn_common.py` | configuration, environment wrappers, Q-network, replay buffer and training loop of the DQN / Double DQN MiniGrid agents, with the penalty network and the transition table of the learned penalty; the policy-gradient scripts (`src/pg_*.py`) use its environment, network size, penalty settings and argument parser |
+| `src/dqn_vanilla.py`, `src/ddqn_baseline.py`, `src/ddqn_reward_shaping.py`, `src/ddqn_learned_penalty.py` | entry scripts: each calls `train` with a TD target and a penalty type |
 | `src/random_agent.py` | random-action baseline |
+| `src/pg_common.py` | configuration, policy network and REINFORCE training loop (reward-to-go) of the policy-gradient MiniGrid agents |
+| `src/pg_baseline.py`, `src/pg_reward_shaping.py` | entry scripts: each calls `train` of `pg_common.py` with a penalty type (none; the manual stuck penalty) |
 | `src/dqn_vqvae_masked.py` | Double DQN with a VQ-VAE self-loop penalty on classic-control tasks |
 | `src/dqn_atari_vqvae_masked.py`, `src/dqn_atari_baseline.py` | Atari agents |
 | `src/plot_*.py`, `src/statistical_analysis.py` | plots and the significance test |
-| `src/penalty_explorer_template.html` | template of the interactive page, filled by `plot_penalty_explorer.py` |
 | `src/architecture_diagram.py` | draws the architecture figure of the VQ-VAE agent |
 | `src/continuous_to_discrete_state*.ipynb` | notebooks exploring VQ-VAE discretisation |
-| `.github/workflows/` | the three workflows of [section 10](#10-github-workflows-and-the-hpc-launcher) |
+| `.github/workflows/` | the four workflows of [section 11](#11-github-workflows-and-the-hpc-launcher) |
 | `hpc/ozstar/` | SLURM scripts for the Atari runs |

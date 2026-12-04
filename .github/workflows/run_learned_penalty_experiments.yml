@@ -1,15 +1,17 @@
 name: Run Learned-Penalty Experiments (MiniGrid, 200k Steps)
 
-# Tests the second layer of the action-masking pipeline on simple MiniGrid environments:
-# a small MLP (two hidden layers) reads the state as the same observation vector the Q-network reads and has one
-# output per action; each output goes through a sigmoid and is rounded to a flag, 0 or 1.  The penalty of a
-# (state, action) pair is PENALTY (-1) times its flag (ddqn_learned_penalty), instead of the hand-written stuck
-# penalty (ddqn_reward_shaping).  The MLP starts from Xavier-uniform weights and is trained to maximise the TRUE
-# episodic reward by a meta-gradient through the agent's TD step.
-# ddqn_learned_penalty_transition is the same agent with a larger input of the MLP: the state s, the next state s'
-# and their difference s - s' (three observation vectors); its outputs and its training are unchanged.
-# PENALTY and the PENALTY_* settings are constants of src/dqn_common.py.  Baseline, manual-penalty and
-# learned-penalty agents run on the same seeds and are plotted together.
+# Tests the learned penalty on simple MiniGrid environments.  Three Double DQN agents run on the same seeds and are
+# plotted together:
+#   ddqn_baseline:        Q-network trained on the original reward, action = argmax_a Q(s, a)
+#   ddqn_reward_shaping:  the manual penalty PENALTY (-1) is added to the reward whenever the observation does not change
+#   ddqn_learned_penalty: the Q-network is trained on the original reward, as the baseline.  A second network, the
+#                         penalty network, reads the change s - s' that a transition makes to the observation and gives
+#                         its penalty in (0, 1).  The agent takes argmax_a [Q(s, a) - penalty(s, s'_a)], where s'_a
+#                         is the state that action a led to the last time it was taken in s (a transition table built
+#                         from the agent's own transitions).  The penalty network is trained by REINFORCE on the
+#                         original reward, with the Q-values held fixed (stop-gradient).  After the first goal the two
+#                         networks are trained in turns of TURN_EPISODES episodes each.
+# PENALTY and the PENALTY_* settings are constants of src/dqn_common.py.
 
 on:
   workflow_dispatch:  # Trigger manually from GitHub UI or `gh workflow run`
@@ -31,11 +33,6 @@ on:
         description: 'Max steps per episode (-1 = env default)'
         required: false
         default: '-1'
-      interactive_page:
-        description: 'Also build the interactive penalty page (one HTML file of a few MB per seed). Leave unticked for quick runs.'
-        required: false
-        default: false
-        type: boolean
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -67,7 +64,7 @@ jobs:
     strategy:
       fail-fast: false  # If one run fails, keep running the others
       matrix:
-        agent: [ddqn_baseline, ddqn_reward_shaping, ddqn_learned_penalty, ddqn_learned_penalty_transition]
+        agent: [ddqn_baseline, ddqn_reward_shaping, ddqn_learned_penalty]
         env_id: [MiniGrid-Empty-Random-6x6-v0, MiniGrid-DoorKey-6x6-v0]
         seed: ${{ fromJSON(needs.seeds.outputs.list) }}
 
@@ -150,30 +147,19 @@ jobs:
             echo "Generating all plots for $env in $PLOTS_DIR..."
             # Learning curves: baseline vs manual penalty vs learned penalty on the same axes
             python src/plot_comparison.py --env-id $env --plots-dir "${PLOTS_DIR}/reward_comparison"
-            # Q-values of the agents, once per shaped agent (the script writes fixed file names, hence one folder each)
+            # Q-values of the agents, once per shaped agent (the script writes fixed file names, hence one folder each).
+            # For the learned-penalty agent the action written in a cell is the one it takes, argmax [Q - penalty].
             python src/plot_q_values.py --env-id $env --plots-dir "${PLOTS_DIR}/visualizing_q_values_manual_penalty" \
               --compare ddqn_baseline ddqn_reward_shaping --label-a "Baseline DDQN" --label-b "RS-DDQN"
             python src/plot_q_values.py --env-id $env --plots-dir "${PLOTS_DIR}/visualizing_q_values_learned_penalty" \
-              --compare ddqn_baseline ddqn_learned_penalty --label-a "Baseline DDQN" --label-b "LP-DDQN (input s)"
-            python src/plot_q_values.py --env-id $env --plots-dir "${PLOTS_DIR}/visualizing_q_values_learned_penalty_transition" \
-              --compare ddqn_baseline ddqn_learned_penalty_transition --label-a "Baseline DDQN" --label-b "LP-DDQN (input s, s', s - s')"
-            # Navigation heat maps (one column per agent, both LP-DDQN agents included) and the irrelevant-action report
+              --compare ddqn_baseline ddqn_learned_penalty --label-a "Baseline DDQN" --label-b "LP-DDQN (learned penalty)"
+            # Navigation heat maps of evaluation episodes (one column per agent; the learned-penalty agent acts by
+            # argmax [Q - penalty], as in training) and the irrelevant-action report of the training runs
             python src/plot_state_action_freq.py --env-id $env --plots-dir "${PLOTS_DIR}/reward_comparison"
             python src/plot_training_action_freq.py --env-id $env --plots-dir "${PLOTS_DIR}/action_freq"
-            # The learned penalty itself: the share of stuck and moving steps it penalises, and the trained flag of each action drawn on the grid
-            # (one panel per facing direction of the agent; DoorKey: one map per task stage: start, key picked up, door opened)
-            # Once per learned-penalty agent: learned_penalty/ = the MLP reads s, learned_penalty_transition/ = it reads s, s', s - s'
+            # The learned penalty over training: its value for a transition that changes nothing and for the moving
+            # transitions, how often it changed the agent's action, its loss; stuck rate and episode length of all agents
             python src/plot_learned_penalty.py --env-id $env --plots-dir "${PLOTS_DIR}/learned_penalty"
-            python src/plot_learned_penalty.py --env-id $env --plots-dir "${PLOTS_DIR}/learned_penalty_transition" \
-              --exp-name ddqn_learned_penalty_transition
-            # One interactive HTML page per seed: walk the agent through the grid and read the penalty of each action at
-            # its state, for any training episode, next to the original and shaped returns.  Open the file in a browser.
-            # Built only when the "interactive_page" box of the run form is ticked.
-            if [ "${{ github.event.inputs.interactive_page }}" = "true" ]; then
-              python src/plot_penalty_explorer.py --env-id $env --plots-dir "${PLOTS_DIR}/learned_penalty"
-              python src/plot_penalty_explorer.py --env-id $env --plots-dir "${PLOTS_DIR}/learned_penalty_transition" \
-                --exp-name ddqn_learned_penalty_transition
-            fi
           done
 
       - name: Commit and Push Plots
