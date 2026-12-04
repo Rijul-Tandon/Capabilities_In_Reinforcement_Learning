@@ -17,9 +17,6 @@ AGENTS = [
     ("ddqn_baseline", "Baseline DDQN", "#1f77b4"),
     ("ddqn_reward_shaping", "RS-DDQN (manual penalty)", "#ff7f0e"),
     ("ddqn_learned_penalty", "LP-DDQN (learned penalty)", "#2ca02c"),
-    # policy-gradient agents (pg_common.py)
-    ("pg_baseline", "Baseline PG", "#1f77b4"),
-    ("pg_reward_shaping", "RS-PG (manual penalty)", "#ff7f0e"),
 ]
 
 

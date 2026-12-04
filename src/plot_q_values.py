@@ -1,7 +1,6 @@
 """Compares the Q-values of two trained agents: for every free cell and facing direction it draws max_a Q(s, a) of
 both agents as heat maps (one figure per task stage) and a bar chart of the mean maximum Q-value.  For the
-learned-penalty agent the action written in a cell is argmax_a [Q(s, a) - penalty(s, s'_a)], the one it takes.  With
---policy the two agents are policy-gradient agents, and the probability of their most likely action, max_a pi(a | s), is drawn."""
+learned-penalty agent the action written in a cell is argmax_a [Q(s, a) - penalty(s, s'_a)], the one it takes."""
 
 import argparse
 import warnings
@@ -37,11 +36,11 @@ plt.rcParams["xtick.major.width"] = 0.6
 plt.rcParams["ytick.major.width"] = 0.6
 
 
-def find_models_by_seed(results_dir, env_id, exp_name, model_file_name):
-    """{seed: path of the saved network} of one experiment.  model_file_name is q_net.pt or policy_net.pt."""
+def find_models_by_seed(results_dir, env_id, exp_name):
+    """{seed: path of the saved q_net.pt} of one experiment."""
     models = {}
     for run_dir in sorted(Path(results_dir).glob(f"{env_id}__{exp_name}__*")):
-        if not (run_dir / model_file_name).exists():
+        if not (run_dir / "q_net.pt").exists():
             continue
         # run folders are named <env_id>__<exp_name>__<seed>__<timestamp>, so the seed is the third part
         try:
@@ -49,7 +48,7 @@ def find_models_by_seed(results_dir, env_id, exp_name, model_file_name):
         except (IndexError, ValueError):
             continue
         # the folders are read in sorted (= time) order, so the newest run of a seed replaces the older ones
-        models[seed] = run_dir / model_file_name
+        models[seed] = run_dir / "q_net.pt"
     return models
 
 
@@ -199,7 +198,7 @@ def draw_max_q_panel(axis, q_values, wall_mask, annotations, facing_direction, a
     return image
 
 
-def plot_stage_heatmaps(env_id, seed, stage_name, agents, wall_mask, annotations, action_labels, is_policy, plots_dir):
+def plot_stage_heatmaps(env_id, seed, stage_name, agents, wall_mask, annotations, action_labels, plots_dir):
     """Writes the combined 4 x 2 figure and the four per-direction figures of one seed and task stage."""
     # agents: [(label, q_values, chosen_actions), (label, q_values, chosen_actions)], q_values of shape
     # (width, height, 4 directions, num_actions); chosen_actions (width, height, 4) for a learned-penalty agent, else None
@@ -220,13 +219,7 @@ def plot_stage_heatmaps(env_id, seed, stage_name, agents, wall_mask, annotations
     vmin_q = float(np.nanmin([max_q_a, max_q_b]))
     vmax_q = float(np.nanmax([max_q_a, max_q_b]))
 
-    # what the cells show: Q-values of DQN agents, or action probabilities of policy-gradient agents (--policy)
-    if is_policy:
-        value_title, value_label, file_tag = "Max Action-Probability", "Max π(a | s)", "policy"
-        # fixed colour scale: 1 / num_actions is a uniform policy (white), 1 a deterministic one (dark blue)
-        vmin_q, vmax_q = 1.0 / len(action_labels), 1.0
-    else:
-        value_title, value_label, file_tag = "Max Q-Value", "Max Q(s, a)", "q_values"
+    value_title, value_label, file_tag = "Max Q-Value", "Max Q(s, a)", "q_values"
 
     if "DoorKey" in env_id:
         env_folder, env_tag = "DoorKey", "doorkey"
@@ -284,7 +277,7 @@ def plot_stage_heatmaps(env_id, seed, stage_name, agents, wall_mask, annotations
         print(f"    Per-direction plot saved → {direction_path}")
 
 
-def plot_bar_chart(summary, label_a, label_b, is_policy, plots_dir):
+def plot_bar_chart(summary, label_a, label_b, plots_dir):
     """Bar chart of the mean max-Q of both agents for every environment."""
     # summary: one dict per environment with env_id and the mean / standard deviation (over seeds and stages) of each agent
     if not summary:
@@ -301,10 +294,7 @@ def plot_bar_chart(summary, label_a, label_b, is_policy, plots_dir):
         else:
             bar_colors.append(default_color)
 
-    if is_policy:
-        value_name, file_tag = "Action Probability", "policy"
-    else:
-        value_name, file_tag = "Q-Value", "q_values"
+    value_name, file_tag = "Q-Value", "q_values"
 
     env_positions = np.arange(len(summary))
     bar_width = 0.32
@@ -352,14 +342,11 @@ def main():
     parser.add_argument("--label-a", type=str, default=None)
     parser.add_argument("--label-b", type=str, default=None)
     parser.add_argument("--action-set", choices=["task", "full"], default="task")      # must match the trained agents
-    parser.add_argument("--policy", action="store_true")       # the two agents are policy-gradient agents: draw max_a pi(a | s)
     args = parser.parse_args()
 
     exp_a, exp_b = args.compare
     label_a = args.label_a or exp_a
     label_b = args.label_b or exp_b
-    # DQN agents save q_net.pt.  Policy-gradient agents save policy_net.pt: the same MLP, whose outputs are action logits.
-    model_file_name = "policy_net.pt" if args.policy else "q_net.pt"
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Device: {device}")
     print(f"Results directory: {args.results_dir}")
@@ -373,15 +360,15 @@ def main():
         print(f"{'=' * 60}")
 
         # ---- seeds for which both agents have a trained model ----
-        models_a = find_models_by_seed(args.results_dir, env_id, exp_a, model_file_name)
-        models_b = find_models_by_seed(args.results_dir, env_id, exp_b, model_file_name)
+        models_a = find_models_by_seed(args.results_dir, env_id, exp_a)
+        models_b = find_models_by_seed(args.results_dir, env_id, exp_b)
         common_seeds = sorted(set(models_a) & set(models_b))
         heatmap_label_a, heatmap_label_b = label_a, label_b
         # the requested pair has no common seed: use the first fallback pair that has one, with labels made from its names
         if not common_seeds:
             for fallback_a, fallback_b in FALLBACK_PAIRS:
-                fallback_models_a = find_models_by_seed(args.results_dir, env_id, fallback_a, model_file_name)
-                fallback_models_b = find_models_by_seed(args.results_dir, env_id, fallback_b, model_file_name)
+                fallback_models_a = find_models_by_seed(args.results_dir, env_id, fallback_a)
+                fallback_models_b = find_models_by_seed(args.results_dir, env_id, fallback_b)
                 fallback_seeds = sorted(set(fallback_models_a) & set(fallback_models_b))
                 if fallback_seeds:
                     models_a, models_b, common_seeds = fallback_models_a, fallback_models_b, fallback_seeds
@@ -411,7 +398,6 @@ def main():
             num_actions = env.action_space.n
             action_labels = action_names(env_id, args.action_set, num_actions)
 
-            # QNetwork also rebuilds a policy network: PolicyNetwork (pg_common.py) has the same layers and parameter names
             q_net_a = QNetwork(observation_dim, num_actions, HIDDEN_SIZE).to(device)
             q_net_a.load_state_dict(torch.load(models_a[seed], map_location=device, weights_only=True))
             q_net_a.eval()
@@ -435,18 +421,12 @@ def main():
                     transition_tables.append(None)
                     panel_labels.append(label)
 
-            # what the console lines call the numbers: Q-values, or action probabilities with --policy
-            values_name = "action probabilities" if args.policy else "Q-values"
-            max_value_name = "max pi(a | s)" if args.policy else "max Q"
+            values_name, max_value_name = "Q-values", "max Q"       # what the console lines call the numbers
             for stage, stage_name in stages:
                 print(f"    Computing {label_a} {values_name} for {stage_name or 'Stage 1'} …")
                 q_values_a, wall_mask, annotations, chosen_actions_a = compute_q_values(env, q_net_a, seed, device, stage, penalty_nets[0], transition_tables[0])
                 print(f"    Computing {label_b} {values_name} for {stage_name or 'Stage 1'} …")
                 q_values_b, _, _, chosen_actions_b = compute_q_values(env, q_net_b, seed, device, stage, penalty_nets[1], transition_tables[1])
-                if args.policy:
-                    # the outputs are logits: softmax over the action axis (3) gives pi(a | s); wall cells stay NaN
-                    q_values_a = torch.softmax(torch.from_numpy(q_values_a), dim=3).numpy()
-                    q_values_b = torch.softmax(torch.from_numpy(q_values_b), dim=3).numpy()
 
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore", category=RuntimeWarning)        # wall cells are all-NaN
@@ -457,7 +437,7 @@ def main():
 
                 print(f"    Generating the directional heatmaps ({stage_name}) …")
                 plot_stage_heatmaps(env_id, seed, stage_name, [(panel_labels[0], q_values_a, chosen_actions_a), (panel_labels[1], q_values_b, chosen_actions_b)],
-                                    wall_mask, annotations, action_labels, args.policy, args.plots_dir)
+                                    wall_mask, annotations, action_labels, args.plots_dir)
                 print(f"    {heatmap_label_a} avg {max_value_name} : {stage_mean_a:.4f}")
                 print(f"    {heatmap_label_b} avg {max_value_name} : {stage_mean_b:.4f}")
                 print(f"    Difference                : {stage_mean_a - stage_mean_b:+.4f}")
@@ -471,7 +451,7 @@ def main():
             "b_std": float(np.std(mean_max_q_b)) if len(mean_max_q_b) > 1 else 0.0,
         })
 
-    plot_bar_chart(summary, label_a, label_b, args.policy, args.plots_dir)
+    plot_bar_chart(summary, label_a, label_b, args.plots_dir)
     print("\nAll done.")
 
 

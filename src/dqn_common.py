@@ -25,9 +25,7 @@ from tqdm import tqdm
 # CONFIGURATION
 # ============================================================================
 # Every hyperparameter of the DQN agents is decided in this section and nowhere else: the constants are the same in
-# every run, and parse_args sets the three settings that depend on the grid size.  The policy-gradient agents use the
-# environment, HIDDEN_SIZE, LOG_INTERVAL, MAX_GRADIENT_NORM, PENALTY and parse_args from here; their own two settings
-# are in the configuration section of pg_common.py.
+# every run, and parse_args sets the three settings that depend on the grid size.
 
 # Q-learning
 LEARNING_RATE = 0.00171
@@ -42,9 +40,8 @@ TARGET_NETWORK_FREQUENCY = 264      # copy q_net -> target_net every this many e
 # Exploration (epsilon-greedy): epsilon decays linearly from START_EPSILON to the end epsilon of the grid size (parse_args)
 START_EPSILON = 1.0
 
-# Manual penalty of the reward-shaped agents.  This line is the only place that decides its size.
-#   ddqn_reward_shaping.py: PENALTY is added to the reward whenever the observation does not change (s - s' = 0)
-#   pg_reward_shaping.py:   the same rule for the policy-gradient agent (pg_common.py)
+# Manual penalty of the reward-shaped agent (ddqn_reward_shaping.py): PENALTY is added to the reward whenever the
+# observation does not change (s - s' = 0).  This line is the only place that decides its size.
 PENALTY = -1.0
 
 # Learned penalty (ddqn_learned_penalty.py).  A second MLP, the penalty network, reads the change s - s' that a
@@ -73,7 +70,7 @@ def parse_args(default_exp_name):
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--total-timesteps", type=int, default=None)   # only for short test runs; otherwise set by the grid size below
     parser.add_argument("--results-dir", type=str, default="results")
-    parser.add_argument("--load-model", type=str, default="")   # saved network of the same kind of agent to start from (q_net.pt, or policy_net.pt for pg_*.py); empty = train from scratch
+    parser.add_argument("--load-model", type=str, default="")   # saved q_net.pt of the same kind of agent to start from; empty = train from scratch
 
     # Environment
     parser.add_argument("--fixed-layout", action="store_true")   # reset with the same seed every episode, so the map never changes

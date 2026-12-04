@@ -1,5 +1,5 @@
-"""Training curves of all agents on one environment: episodic return, goal-reach rate and the loss the agent logs (TD
-loss, or policy loss and entropy), per seed and as the mean over seeds.  The other modes (--decay-comparison,
+"""Training curves of all agents on one environment: episodic return, goal-reach rate and TD loss, per seed and as
+the mean over seeds.  The other modes (--decay-comparison,
 --combine-all-runs, --mean-reward-only, --per-seed-mean-reward-only) are described in the argument help."""
 
 import argparse
@@ -23,8 +23,6 @@ AGENT_COLORS = {
     "dqn_reward_shaping":    "#ff7f0e",  # orange
     "dqn_vqvae_masked":      "#ff7f0e",  # orange
     "dqn_vanilla":           "#2ca02c",  # green
-    "pg_baseline":           "#1f77b4",  # blue
-    "pg_reward_shaping":     "#ff7f0e",  # orange
 }
 # Otherwise every experiment gets its own colour, in alphabetical order of the experiment names
 DISTINCT_COLORS = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f", "#bcbd22", "#17becf"]
@@ -33,18 +31,15 @@ LINE_STYLES = ["-", "--", ":", "-."]
 
 # metric -> (plot title, y-axis label, y-axis limits, ending of the output file name)
 # episodic_return is the original environment reward; shaped_episodic_return is the return the agent is trained on
-# (original reward + penalty, for the DQN and the policy-gradient agents alike).
+# (original reward + penalty).
 METRICS = {
     "episodic_return": ("Episodic Return (original reward)", "Episodic Return", None, "episodic_return"),
     "shaped_episodic_return": ("Shaped Episodic Return (what the agent is trained on)", "Shaped Episodic Return", None, "shaped_return"),
     "goal_reached":    ("Goal Reach Rate", "Goal Success Rate", (-0.05, 1.05), "goal_reach"),
     "td_loss":         ("TD Loss", "TD Loss", None, "td_loss"),
-    "policy_loss":     ("Policy Loss", "Policy Loss", None, "policy_loss"),
-    "entropy":         ("Policy Entropy", "Policy Entropy", None, "entropy"),
 }
-# These metrics are columns of metrics.csv (DQN agents log td_loss; policy-gradient agents log policy_loss and entropy).
-# All other metrics are columns of episodes.csv.
-STEP_METRICS = ["td_loss", "policy_loss", "entropy"]
+# td_loss is a column of metrics.csv; all other metrics are columns of episodes.csv.
+STEP_METRICS = ["td_loss"]
 
 
 def load_runs(results_dir, env_id, exp_name_contains):
@@ -73,10 +68,10 @@ def load_runs(results_dir, env_id, exp_name_contains):
 
         # A run: its seed and total_timesteps, and the logged columns as lists.
         # episode_steps, episodic_return, shaped_episodic_return, goal_reached come from episodes.csv;
-        # metric_steps and the STEP_METRICS columns (td_loss, policy_loss, entropy) come from metrics.csv.
+        # metric_steps and td_loss come from metrics.csv.
         run = {"seed": seed, "total_timesteps": config.get("total_timesteps", 200000),
                "episode_steps": [], "episodic_return": [], "shaped_episodic_return": [], "goal_reached": [],
-               "metric_steps": [], "td_loss": [], "policy_loss": [], "entropy": []}
+               "metric_steps": [], "td_loss": []}
 
         with open(run_dir / "episodes.csv", "r", encoding="utf-8") as episode_file:
             for row in csv.DictReader(episode_file):
@@ -107,7 +102,7 @@ def load_runs(results_dir, env_id, exp_name_contains):
                         continue
                     run["metric_steps"].append(step)
                     for metric in STEP_METRICS:
-                        # NaN where the agent does not log this column (DQN: no policy_loss, policy gradient: no td_loss)
+                        # NaN where the row has no value for this column
                         try:
                             run[metric].append(float(row.get(metric, "nan")))
                         except (ValueError, TypeError):
@@ -157,8 +152,6 @@ def legend_label(exp_name):
         label = label.replace("ddqn_reward_shaping", "RS-DDQN").replace("dqn_reward_shaping", "RS-DDQN")
     elif "baseline" in label:
         label = label.replace("ddqn_baseline", "Baseline DDQN").replace("dqn_baseline", "Baseline DQN")
-    # policy-gradient agents (REINFORCE): no penalty, the manual stuck penalty
-    label = label.replace("pg_baseline", "Baseline PG").replace("pg_reward_shaping", "RS-PG (manual penalty)")
 
     # ddqn_baseline_decay_linear -> Baseline DDQN (linear)
     if "_decay_" in exp_name:
@@ -254,7 +247,7 @@ def plot_metric(runs_by_exp, env_id, output_path, rolling_window, metric, title_
                 lower, upper = mean_curve - std_curve, mean_curve + std_curve
                 if metric == "goal_reached":        # a rate stays within [0, 1]
                     lower, upper = np.clip(lower, 0, 1), np.clip(upper, 0, 1)
-                elif metric in ("td_loss", "entropy"):      # a squared error and an entropy are never negative
+                elif metric == "td_loss":       # a squared error is never negative
                     lower = np.maximum(0, lower)
                 ax.fill_between(common_steps, lower, upper, color=color, alpha=0.15)
 
