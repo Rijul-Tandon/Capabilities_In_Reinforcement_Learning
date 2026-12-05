@@ -192,7 +192,7 @@ Capabilities_In_Reinforcement_Learning/
 │   ├── plot_state_action_freq.py # Evaluation heatmaps: visited cells and preferred actions
 │   ├── plot_training_action_freq.py  # JSON report of the irrelevant actions taken during training
 │   ├── plot_q_values.py          # Draws the Q-values of two agents as heatmaps & a bar chart (learned penalty: the action it takes is written in the cell)
-│   ├── plot_learned_penalty.py   # The learned penalty over training (stuck vs moving transitions, how often it changed the action, its loss); stuck rate and episode length of every agent
+│   ├── plot_learned_penalty.py   # The learned penalty over training (stuck vs moving transitions, how often it changed the action, its loss), penalty maps on the grid; stuck rate and episode length of every agent
 │   ├── statistical_analysis.py   # Paired Wilcoxon test: reward shaping vs baseline across seeds
 │   └── architecture_diagram.py   # Draws the architecture figure of the VQ-VAE agent
 ├── .github/workflows/
@@ -210,7 +210,7 @@ Capabilities_In_Reinforcement_Learning/
         ├── visualizing_q_values_manual_penalty/    # Q-value heatmaps: baseline vs reward shaping
         ├── visualizing_q_values_learned_penalty/   # Q-value heatmaps: baseline vs learned penalty (the action the learned-penalty agent takes is written in the cell)
         ├── action_freq/          # Irrelevant-action report
-        └── learned_penalty/      # The learned penalty over training; stuck rate and episode length of every agent
+        └── learned_penalty/      # The learned penalty over training and on the grid (penalty maps); stuck rate and episode length of every agent
 ```
 
 ---
@@ -287,6 +287,7 @@ Paths are relative to the run folder `plots/plots_learned_penalty_<env>_<grid>_<
 - `learned_penalty/learned_penalty_changed_action_share.png` — the share of the greedy choices in which `argmax [Q - penalty]` differed from `argmax Q`.
 - `learned_penalty/learned_penalty_loss.png` — the policy-gradient loss of the penalty network.
 - `learned_penalty/stuck_rate_by_agent.png`, `episode_length_by_agent.png` — the share of steps that changed nothing and the episode length of the three agents over training.
+- `learned_penalty/<env>_penalty_map_seed<k>[_stage].png` — the trained network on every action the agent tried in every state, drawn on the grid: one mark per action (arrow = forward, bar = forward blocked, triangle = turn, diamond = pickup, square = toggle), coloured by the network's output and outlined in black where the penalty is 1; one panel per facing direction, one figure per task stage (DoorKey: `initial`, `key_picked`, `door_opened`). This shows which actions are held back where.
 - `visualizing_q_values_learned_penalty/q_values/...` — `max_a Q(s, a)` of the baseline and the learned-penalty agent for every free cell and facing direction; for the learned-penalty agent the action written in a cell is `argmax [Q - penalty]`, the one it takes.
 - `reward_comparison/<env>_test_seed<k>_q_values.png` — visited cells and actions of evaluation episodes; the learned-penalty agent acts by `argmax [Q - penalty]`, as in training.
 

@@ -427,8 +427,12 @@ the stuck rule, and the network is then kept.
 | `penalty_loss` | the loss of the latest policy-gradient step |
 
 The run folder also holds `penalty_net.pt` and `transition_table.npz`. `plot_learned_penalty.py` draws the four
-columns over training; `plot_q_values.py` and `plot_state_action_freq.py` load the two files to show the choices
-the agent makes, $\arg\max_a [Q(s, a) - \rho(s, s'_a)]$, rather than the argmax of its Q-values alone.
+columns over training and the **penalty maps**: it runs the trained network on every (state, action) pair of the
+transition table and draws, for every cell and facing direction, one mark per action the agent tried there,
+coloured by the output $q_\eta$ and outlined in black where the penalty is 1 (one figure per task stage; the state
+of a pair is read off its observation vector). `plot_q_values.py` and `plot_state_action_freq.py` load the two
+files to show the choices the agent makes, $\arg\max_a [Q(s, a) - \rho(s, s'_a)]$, rather than the argmax of its
+Q-values alone.
 
 ---
 
@@ -534,7 +538,7 @@ Training length and exploration follow from the grid size inside `dqn_common.py`
 | `reward_comparison/` | `plot_comparison.py`, `plot_state_action_freq.py` | original return, shaped return, goal rate and TD loss over training, per seed and as the mean over seeds; evaluation heat maps of visited cells and preferred actions (the learned-penalty agent acts by $\arg\max_a [Q - \rho]$ in them, as in training) |
 | `visualizing_q_values*/` | `plot_q_values.py` | $\max_a Q(s, a)$ of two agents for every cell, facing direction and task stage; for the learned-penalty agent the action written in a cell is the one it takes, $\arg\max_a [Q(s, a) - \rho(s, s'_a)]$ |
 | `action_freq/` | `plot_training_action_freq.py` | JSON report of the useless actions taken during training |
-| `learned_penalty/` | `plot_learned_penalty.py` | the learned penalty over training: the network's output for a transition that changes nothing and for the moving transitions, with the 0.5 line above which the penalty is 1 (`learned_penalty_values.png`), how often it changed the agent's action (`learned_penalty_changed_action_share.png`), its loss (`learned_penalty_loss.png`); the stuck rate and episode length of all agents (`stuck_rate_by_agent.png`, `episode_length_by_agent.png`) |
+| `learned_penalty/` | `plot_learned_penalty.py` | the learned penalty over training: the network's output for a transition that changes nothing and for the moving transitions, with the 0.5 line above which the penalty is 1 (`learned_penalty_values.png`), how often it changed the agent's action (`learned_penalty_changed_action_share.png`), its loss (`learned_penalty_loss.png`); the penalty maps, one per seed and task stage (`<env>_penalty_map_seed<k>[_stage].png`): every action the agent tried in every state, coloured by the network's output and outlined where the penalty is 1, one panel per facing direction; the stuck rate and episode length of all agents (`stuck_rate_by_agent.png`, `episode_length_by_agent.png`) |
 | run folder root | `statistical_analysis.py` (`run_experiments.yml` only) | paired Wilcoxon signed-rank test, reward shaping against the baseline |
 
 **Atari on OzSTAR.** The Atari runs are too long for GitHub Actions. `hpc/ozstar/submit_atari_matrix.py` submits one

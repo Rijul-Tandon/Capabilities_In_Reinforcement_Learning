@@ -159,7 +159,7 @@ jobs:
             python src/plot_state_action_freq.py --env-id $env --plots-dir "${PLOTS_DIR}/reward_comparison"
             python src/plot_training_action_freq.py --env-id $env --plots-dir "${PLOTS_DIR}/action_freq"
             # The learned penalty over training: its value for a transition that changes nothing and for the moving
-            # transitions, how often it changed the agent's action, its loss; stuck rate and episode length of all agents
+            # transitions, how often it changed the agent's action, its loss), the penalty maps on the grid; stuck rate and episode length of all agents
             python src/plot_learned_penalty.py --env-id $env --plots-dir "${PLOTS_DIR}/learned_penalty"
           done
 

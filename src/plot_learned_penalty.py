@@ -1,6 +1,7 @@
-"""What the penalty network learned, over training: its output for a transition that changes nothing and for the
-moving transitions (the penalty is 1 above 0.5), how often the penalty changed the agent's action, and its loss; plus
-the stuck rate and the episode length of all agents.  Everything is read from metrics.csv and episodes.csv."""
+"""What the penalty network learned: its output over training for a transition that changes nothing and for the
+moving transitions (the penalty is 1 above 0.5), how often the penalty changed the agent's action, its loss, the stuck
+rate and episode length of all agents, and penalty maps: the trained network's output for every action the agent
+tried in every state, drawn on the grid (one panel per facing direction, one figure per task stage)."""
 
 import argparse
 import csv
@@ -9,8 +10,12 @@ from pathlib import Path
 
 import matplotlib
 matplotlib.use("Agg")       # draw straight to files; no window is opened
+import matplotlib.patheffects as path_effects
 import matplotlib.pyplot as plt
 import numpy as np
+import torch
+
+from dqn_common import HIDDEN_SIZE, TransitionPenaltyNetwork, TransitionTable, action_names, make_env
 
 # experiment name, legend label, colour (the same colours as plot_comparison.py)
 AGENTS = [
@@ -18,6 +23,8 @@ AGENTS = [
     ("ddqn_reward_shaping", "RS-DDQN (manual penalty)", "#ff7f0e"),
     ("ddqn_learned_penalty", "LP-DDQN (learned penalty)", "#2ca02c"),
 ]
+DIRECTION_OFFSETS = {0: (1, 0), 1: (0, 1), 2: (-1, 0), 3: (0, -1)}      # (dx, dy) of one step forward; y grows downwards
+DIRECTION_NAMES = ["East", "South", "West", "North"]                    # MiniGrid directions 0..3
 
 
 # ============================================================================
@@ -187,6 +194,173 @@ def plot_training_curves(env_id, runs_by_agent, learned_runs, learned_label, plo
         plt.close(fig)
 
 
+# ============================================================================
+# PENALTY MAPS: the trained network on every transition the agent made, drawn on the grid
+# ============================================================================
+
+def decode_state(observation, width, height):
+    """(x, y, direction, key picked, door opened) of a state, read off its observation vector (dqn_common.FlatImageAndDirectionWrapper)."""
+    grid = observation[:width * height * 3].reshape(width, height, 3)     # cell (x, y) holds [object type / 10, colour / 5, state / 3]
+    agent_cells = np.argwhere(np.isclose(grid[:, :, 0], 1.0))               # object type 10 = the agent
+    x, y = (int(agent_cells[0][0]), int(agent_cells[0][1])) if len(agent_cells) else (-1, -1)
+    direction = int(np.argmax(observation[width * height * 3:]))           # the one-hot direction at the end of the vector
+    key_on_ground = np.isclose(grid[:, :, 0], 0.5).any()                   # object type 5 = key; gone from the grid once it is carried
+    door_cells = np.isclose(grid[:, :, 0], 0.4)                            # object type 4 = door
+    door_open = bool((door_cells & np.isclose(grid[:, :, 2], 0.0)).any())  # door state 0 = open
+    return x, y, direction, not key_on_ground, door_open
+
+
+def read_grid_layout(env_id, seed, action_set):
+    """The grid a run was trained on: (width, height), the (W, H) boolean wall map and the marks {(x, y): "S" / "G" / "K" / "D"}."""
+    env = make_env(env_id, seed, action_set)
+    env.reset(seed=seed)
+    width, height = int(env.unwrapped.width), int(env.unwrapped.height)
+    walls = np.zeros((width, height), dtype=bool)
+    marks = {tuple(int(coordinate) for coordinate in env.unwrapped.agent_pos): "S"}
+    for x in range(width):
+        for y in range(height):
+            cell = env.unwrapped.grid.get(x, y)
+            if cell is None:
+                continue
+            if cell.type == "wall":
+                walls[x, y] = True
+            elif cell.type == "goal":
+                marks[(x, y)] = "G"
+            elif cell.type == "key":
+                marks[(x, y)] = "K"
+            elif cell.type == "door":
+                marks[(x, y)] = "D"
+    env.close()
+    return (width, height), walls, marks
+
+
+def rate_transitions(run_dir, num_actions, width, height, device):
+    """The trained network on every (state, action) pair of the run's transition table:
+    {(x, y, direction, key picked, door opened, action): (output in (0, 1), the action left the state unchanged)}."""
+    table = TransitionTable.load(run_dir / "transition_table.npz", num_actions)
+    observation_dim = next(iter(table.next_observation_of.values())).shape[0]
+    penalty_net = TransitionPenaltyNetwork(observation_dim, HIDDEN_SIZE).to(device)
+    penalty_net.load_state_dict(torch.load(run_dir / "penalty_net.pt", map_location=device, weights_only=True))
+    penalty_net.eval()
+    ratings = {}
+    with torch.no_grad():
+        for (observation_bytes, action), next_observation in table.next_observation_of.items():
+            observation = np.frombuffer(observation_bytes, dtype=np.float32)
+            x, y, direction, has_key, door_open = decode_state(observation, width, height)
+            rating = float(penalty_net(torch.tensor(observation - next_observation, device=device).unsqueeze(0)).item())
+            ratings[(x, y, direction, has_key, door_open, action)] = (rating, bool(np.array_equal(observation, next_observation)))
+    return ratings
+
+
+def draw_layout(ax, walls, marks):
+    """Dark walls, the S / G / K / D marks and the cell grid lines."""
+    width, height = walls.shape
+    for x in range(width):
+        for y in range(height):
+            if walls[x, y]:
+                ax.add_patch(plt.Rectangle((x - 0.5, y - 0.5), 1, 1, color="#333333"))
+    for (x, y), mark in marks.items():
+        ax.text(x - 0.36, y - 0.36, mark, color="white", fontsize=8, fontweight="bold", ha="center", va="center",
+                path_effects=[path_effects.withStroke(linewidth=2, foreground="black")])
+    ax.set_xlim(-0.5, width - 0.5)
+    ax.set_ylim(height - 0.5, -0.5)         # reversed limits: y grows downwards, as in MiniGrid
+    ax.set_aspect("equal")
+    ax.set_xticks(np.arange(-0.5, width, 1), minor=True)
+    ax.set_yticks(np.arange(-0.5, height, 1), minor=True)
+    ax.grid(which="minor", color="#888888", linestyle="-", linewidth=0.6)
+    ax.tick_params(which="both", bottom=False, left=False, labelbottom=False, labelleft=False)
+
+
+# Outline of the mark of each action, as (distance along the facing direction, distance across it) from the cell centre.
+# Across is positive on the agent's right-hand side.
+MARK_SHAPES = {
+    "forward": [(0.19, -0.04), (0.33, -0.04), (0.33, -0.10), (0.47, 0.0), (0.33, 0.10), (0.33, 0.04), (0.19, 0.04)],  # arrow ahead
+    "forward blocked": [(0.30, -0.13), (0.38, -0.13), (0.38, 0.13), (0.30, 0.13)],                                 # bar across the way
+    "left": [(-0.10, -0.24), (0.0, -0.42), (0.10, -0.24)],                                                         # triangle on the left
+    "right": [(-0.10, 0.24), (0.0, 0.42), (0.10, 0.24)],                                                           # triangle on the right
+    "pickup": [(-0.21, 0.0), (-0.32, 0.11), (-0.43, 0.0), (-0.32, -0.11)],                                         # diamond behind
+    "toggle": [(-0.10, -0.10), (0.10, -0.10), (0.10, 0.10), (-0.10, 0.10)],                                        # square in the centre
+}
+
+
+def plot_penalty_map(env_id, run_title, file_tag, ratings, agent_action_names, walls, marks, has_key, door_open, plots_dir, subtitle):
+    """One figure for one task stage (has_key, door_open): a panel per facing direction of the agent, and in every cell
+    one mark per action the agent took from that state, coloured by the network's output and outlined in black
+    where the penalty is 1 (output above 0.5).  Nothing is averaged."""
+    width, height = walls.shape
+    colour_map = plt.get_cmap("Reds")
+    panel_size = max(4.5, 0.62 * width)         # inches; grows with the grid so that the marks stay readable
+    fig, axes = plt.subplots(2, 2, figsize=(2 * panel_size + 1.6, 2 * panel_size + 1.5))
+
+    for direction, ax in enumerate(axes.flat):
+        draw_layout(ax, walls, marks)
+        ax.set_title(f"agent facing {DIRECTION_NAMES[direction]}", fontsize=10, fontweight="bold")
+        facing_x, facing_y = DIRECTION_OFFSETS[direction]
+        for x in range(width):
+            for y in range(height):
+                if walls[x, y]:
+                    continue
+                for action, action_name in enumerate(agent_action_names):
+                    if (x, y, direction, has_key, door_open, action) not in ratings:
+                        continue                # the agent never took this action in this state
+                    rating, unchanged = ratings[(x, y, direction, has_key, door_open, action)]
+                    mark = action_name
+                    if action_name == "forward" and unchanged:
+                        mark = "forward blocked"        # "forward" that did not leave the cell: the way was blocked
+                    if mark not in MARK_SHAPES:
+                        continue                # "drop" and "done" of the full action set have no mark
+                    corners = [(x + along * facing_x - across * facing_y, y + along * facing_y + across * facing_x)
+                               for along, across in MARK_SHAPES[mark]]
+                    # fill: the network's output; outline: thick black if it rounds to the penalty 1, thin grey if not
+                    penalised = rating > 0.5
+                    ax.add_patch(plt.Polygon(corners, facecolor=colour_map(rating), edgecolor="black" if penalised else "#999999",
+                                             linewidth=1.8 if penalised else 0.5, zorder=3))
+
+    fig.subplots_adjust(left=0.02, right=0.90, bottom=0.075, top=0.90, wspace=0.04, hspace=0.10)     # bottom: room for the three legend lines
+    colour_bar = fig.colorbar(plt.cm.ScalarMappable(cmap=colour_map, norm=plt.Normalize(0, 1)), cax=fig.add_axes([0.92, 0.25, 0.018, 0.45]))
+    colour_bar.set_label("output of the penalty network  (above 0.5: penalty 1, the action is held back)", fontsize=9)
+    colour_bar.ax.axhline(0.5, color="black", linewidth=1.5)       # the rounding threshold
+    colour_bar.set_ticks([0, 0.5, 1])
+    fig.suptitle(f"{env_id}\nlearned penalty of each action, {run_title}\n{subtitle}", fontsize=11, fontweight="bold")
+    fig.text(0.46, 0.012, "thick black outline = penalty 1 (the action is held back)   thin grey outline = penalty 0\n"
+                          "arrow = forward   bar = forward, blocked   triangle = turn to that side   diamond = pickup   square = toggle\n"
+                          "S = Start   G = Goal   K = Key   D = Door   dark = wall   nothing drawn = the agent never took that action there",
+             ha="center", va="bottom", fontsize=8.5, color="#444444")
+    fig.savefig(plots_dir / f"{env_id}_penalty_map_{file_tag}.png", dpi=150, bbox_inches="tight")
+    plt.close(fig)
+
+
+def plot_penalty_maps(env_id, learned_runs, learned_label, plots_dir):
+    """One penalty map per learned-penalty run; DoorKey gets one per task stage.  Each map has a panel per facing direction."""
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    for seed, run in sorted(learned_runs.items()):
+        if not (run["run_dir"] / "penalty_net.pt").exists() or not (run["run_dir"] / "transition_table.npz").exists():
+            print(f"[plot_learned_penalty] {run['run_dir'].name}: no penalty network or transition table; map skipped")
+            continue
+        # the grid layout this run was trained on, and the names of the agent's actions
+        action_set = run["config"].get("action_set", "task")
+        (width, height), walls, marks = read_grid_layout(env_id, seed, action_set)
+        env = make_env(env_id, seed, action_set)
+        num_actions = env.action_space.n
+        env.close()
+        agent_action_names = action_names(env_id, action_set, num_actions)
+
+        ratings = rate_transitions(run["run_dir"], num_actions, width, height, device)
+        num_penalised = sum(rating > 0.5 for rating, _ in ratings.values())
+        subtitle = f"{learned_label}, seed {seed}: {num_penalised} of the {len(ratings)} (state, action) pairs the agent tried get penalty 1"
+        # DoorKey has three task stages and the transitions of each are separate: one map per stage.
+        # (file suffix, text for the title, key picked, door opened)
+        if "DoorKey" in env_id:
+            stages = [("_initial", ", before the key is picked up", False, False),
+                      ("_key_picked", ", key picked up and door closed", True, False),
+                      ("_door_opened", ", door opened", True, True)]
+        else:
+            stages = [("", "", False, False)]
+        for stage_suffix, stage_title, has_key, door_open in stages:
+            plot_penalty_map(env_id, f"seed {seed}{stage_title}", f"seed{seed}{stage_suffix}", ratings, agent_action_names,
+                             walls, marks, has_key, door_open, plots_dir, subtitle)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--env-id", type=str, required=True)
@@ -211,6 +385,8 @@ def main():
         if exp_name == args.exp_name:
             learned_label = label
     plot_training_curves(args.env_id, runs_by_agent, learned_runs, learned_label, plots_dir, args.bins)
+    if learned_runs:
+        plot_penalty_maps(args.env_id, learned_runs, learned_label, plots_dir)
     print(f"[plot_learned_penalty] wrote plots to {plots_dir}")
 
 
