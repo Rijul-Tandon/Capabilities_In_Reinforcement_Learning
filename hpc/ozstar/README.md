@@ -18,6 +18,8 @@ plotting scripts are available after training.
 | `ddqn_baseline`         | `dqn_atari_vqvae_masked.py`    | Full (18)    | No     |
 | `ddqn_vqvae_masked`     | `dqn_atari_vqvae_masked.py`    | Full (18)    | Yes    |
 | `dqn_baseline_standard` | `dqn_atari_baseline.py`        | Minimal      | No     |
+| `ddqn_learned_penalty_raw`   | `dqn_atari_learned_penalty.py` | Full (18) | No: learned penalty on the Q-values, reads frame changes (emulator copy, ~10x slower) |
+| `ddqn_learned_penalty_vqvae` | `dqn_atari_learned_penalty.py` | Full (18) | Yes: learned penalty on the Q-values, reads code changes |
 
 The **standard baseline** uses the environment's default minimal action space
 (typically 4–6 actions) and represents the conventional Atari DQN benchmark.

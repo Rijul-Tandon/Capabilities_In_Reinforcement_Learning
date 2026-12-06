@@ -119,7 +119,7 @@ def plot_curve_over_seeds(ax, runs, log_name, column, bin_edges, colour, label):
 
 def draw_first_goal_lines(ax, learned_runs):
     """One dashed line per seed at its first goal: the penalty network is trained only from there on."""
-    label = "first goal: the penalty network takes its first turn (one line per seed)"
+    label = "first goal: epsilon starts to decay and the penalty network starts training (one line per seed)"
     for run in learned_runs.values():
         goal_steps = [float(row["global_step"]) for row in run["episodes"] if row.get("goal_reached") == "1"]
         if goal_steps:

@@ -1,0 +1,9 @@
+# Dependencies of the Atari trainers (src/dqn_atari_*.py) and their plots.  They use the gymnasium 1.x API
+# (gym.register_envs, FrameStackObservation), which the MiniGrid pin in requirements.txt (gymnasium 0.28.1) does not have.
+gymnasium[atari]>=1.0,<2
+ale-py>=0.10
+opencv-python>=4.8      # AtariPreprocessing resizes the frames with cv2
+torch>=2.1.0
+numpy>=1.24.0
+matplotlib>=3.7.0
+tqdm>=4.66.0

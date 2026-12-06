@@ -15,11 +15,14 @@ AGENTS = [
     "ddqn_baseline",
     "ddqn_vqvae_masked",
     "dqn_baseline_standard",
+    "ddqn_learned_penalty_raw",      # learned penalty on the Q-values, penalty network reads frame changes (dqn_atari_learned_penalty.py)
+    "ddqn_learned_penalty_vqvae",    # the same, penalty network reads VQ-VAE code changes
 ]
 
 
 def short_name(value: str) -> str:
-    # abbreviates an agent name for the Slurm job name, e.g. ddqn_vqvae_masked -> dmask, dqn_baseline_standard -> qstd
+    # abbreviates an agent name for the Slurm job name, e.g. ddqn_vqvae_masked -> dmask, dqn_baseline_standard -> qstd,
+    # ddqn_learned_penalty_raw -> dlpraw
     return (
         value
         .replace("ddqn_", "d")
@@ -27,6 +30,7 @@ def short_name(value: str) -> str:
         .replace("vqvae_masked", "mask")
         .replace("baseline_standard", "std")
         .replace("baseline", "base")
+        .replace("learned_penalty_", "lp")
     )
 
 

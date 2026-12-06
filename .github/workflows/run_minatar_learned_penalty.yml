@@ -1,0 +1,150 @@
+name: Run MinAtar Learned-Penalty Experiments
+
+# Tests the learned penalty on one MinAtar game (src/dqn_minatar_learned_penalty.py; 10x10 observations, 6 actions of
+# which a game uses only some).  Two Double DQN agents run on the same seeds and are plotted together:
+#   ddqn_baseline:         Q-network trained on the original reward, action = argmax_a Q(s, a)
+#   ddqn_learned_penalty:  the same Q-network; a penalty network reads the change s - s'_a an action makes to the
+#                          observation (s'_a of every action from a copy of the game) and the agent takes
+#                          argmax_a [Q(s, a) - penalty(s, s'_a) * spread(s)].  The penalty network is trained by a
+#                          policy gradient on the original reward with the target Q-network as critic while epsilon
+#                          decays; the agent acts with a target copy of the penalty network.
+# Every hyperparameter is a constant of src/dqn_minatar_learned_penalty.py.
+
+on:
+  workflow_dispatch:  # Trigger manually from GitHub UI or `gh workflow run`
+    inputs:
+      game:
+        description: 'MinAtar game'
+        required: false
+        default: 'breakout'
+        type: choice
+        options:
+          - breakout
+          - freeway
+          - asterix
+          - seaquest
+          - space_invaders
+      num_seeds:
+        description: 'Number of seeds to run (1 to 10); exactly this many jobs per agent are created'
+        required: false
+        default: '3'
+      total_timesteps:
+        description: 'Environment steps per run'
+        required: false
+        default: '1000000'
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  seeds:
+    # Turns the num_seeds input into the seed list [1, ..., N] so that only the requested seeds become jobs.
+    name: Resolve seed list
+    runs-on: ubuntu-latest
+    outputs:
+      list: ${{ steps.resolve.outputs.list }}
+    steps:
+      - id: resolve
+        run: |
+          N="${{ github.event.inputs.num_seeds || '3' }}"
+          if ! [ "$N" -ge 1 ] 2>/dev/null; then
+            echo "num_seeds must be a positive integer, got '$N'"
+            exit 1
+          fi
+          if [ "$N" -gt 10 ]; then N=10; fi
+          LIST="[$(seq -s, 1 "$N")]"
+          echo "list=$LIST" >> "$GITHUB_OUTPUT"
+          echo "Seeds to run: $LIST"
+
+  train:
+    name: Train (${{ matrix.agent }}, ${{ github.event.inputs.game || 'breakout' }}, seed ${{ matrix.seed }})
+    needs: seeds
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false  # If one run fails, keep running the others
+      matrix:
+        agent: [ddqn_baseline, ddqn_learned_penalty]
+        seed: ${{ fromJSON(needs.seeds.outputs.list) }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          # the CPU build of torch: the runners have no GPU and the CUDA build is 2 GB
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements_minatar.txt
+
+      - name: Run Agent
+        run: |
+          python src/dqn_minatar_learned_penalty.py \
+            --game "${{ github.event.inputs.game || 'breakout' }}" \
+            --agent ${{ matrix.agent }} \
+            --seed ${{ matrix.seed }} \
+            --total-timesteps ${{ github.event.inputs.total_timesteps || '1000000' }}
+
+      - name: Upload Run Results
+        uses: actions/upload-artifact@v4
+        with:
+          name: result_minatar_lp_${{ matrix.agent }}_${{ github.event.inputs.game || 'breakout' }}_seed${{ matrix.seed }}
+          path: results/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  plot:
+    name: Generate Plots & Push to Repo
+    needs: train  # Wait for all matrix training jobs to finish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # Needed to push commits back to the repo
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install numpy matplotlib
+
+      - name: Download all results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: result_minatar_lp_*
+          path: results/
+          merge-multiple: true
+
+      - name: Upload All Combined Results Zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: all_combined_results_minatar_learned_penalty_${{ github.event.inputs.game || 'breakout' }}
+          path: results/
+          retention-days: 14
+
+      - name: Generate Plots
+        run: |
+          GAME="${{ github.event.inputs.game || 'breakout' }}"
+          PLOTS_DIR="plots/plots_minatar_learned_penalty_${GAME}_$(date +'%Y%m%d_%H%M%S')"
+          # episodic return and episode length of both agents; the penalty network's outputs, shares and loss
+          python src/plot_game_learned_penalty.py --env-id "minatar_${GAME}" --plots-dir "$PLOTS_DIR"
+
+      - name: Commit and Push Plots
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+
+          git add plots/
+          git commit -m "Auto-generated MinAtar learned-penalty plots" || echo "No changes to commit"
+          git pull --rebase origin main
+          git push origin main

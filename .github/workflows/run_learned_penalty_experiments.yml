@@ -9,9 +9,10 @@ name: Run Learned-Penalty Experiments (MiniGrid, 200k Steps)
 #                         its penalty in (0, 1).  The agent takes argmax_a [Q(s, a) - penalty(s, s'_a)], where s'_a
 #                         is the state that action a led to the last time it was taken in s (a transition table built
 #                         from the agent's own transitions).  The penalty network is trained by a policy gradient on
-#                         the original reward with the Q-network as critic and its Q-values held fixed (stop-gradient).
-#                         After the first goal, while epsilon decays, the two networks are trained in turns of
-#                         TURN_EPISODES episodes each; afterwards the penalty network is frozen.
+#                         the original reward with the target Q-network as critic (its Q-values held fixed), from the
+#                         first goal to the end of the epsilon decay; the agent acts with a target copy of the penalty
+#                         network, refreshed with the target Q-network.
+# For every agent, epsilon stays at 1 until the first goal and decays from there.
 # PENALTY and the PENALTY_* settings are constants of src/dqn_common.py.
 
 on:

@@ -1,0 +1,176 @@
+name: Run Atari Learned-Penalty Experiments
+
+# Tests the learned penalty on one Atari game with all 18 actions (src/dqn_atari_learned_penalty.py).  The agents run on
+# the same seeds and are plotted together:
+#   ddqn_baseline:               Q-network trained on the original reward, action = argmax_a Q(s, a)
+#   ddqn_learned_penalty_raw:    the same Q-network; a penalty network reads the change an action makes to the SCREEN
+#                                (the frame it would produce, from a copy of the emulator, minus the current frame)
+#   ddqn_learned_penalty_vqvae:  the same Q-network; a penalty network reads the change of the VQ-VAE CODE of the state
+#                                (one code per observation, s'_a from a transition table of codes)
+# Both learned-penalty agents take argmax_a [Q(s, a) - penalty(s, s'_a) * spread(s)] and train the penalty network by a
+# policy gradient on the original reward with the target Q-network as critic while epsilon decays; the agent acts with a
+# target copy of the penalty network, refreshed with the target Q-network.
+# Every hyperparameter is a constant of src/dqn_atari_learned_penalty.py.
+#
+# Cost: the raw-frame agent copies the emulator 18 times per step and is about 10x slower than the baseline.  GitHub
+# jobs stop after 6 hours, so total_timesteps is a workflow input; the default fits one CPU runner.  Long runs belong on
+# the cluster (hpc/ozstar/).
+
+on:
+  workflow_dispatch:  # Trigger manually from GitHub UI or `gh workflow run`
+    inputs:
+      game:
+        description: 'Atari game'
+        required: false
+        default: 'DemonAttack'
+        type: choice
+        options:
+          - DemonAttack
+          - BeamRider
+          - MsPacman
+          - Qbert
+      state_space:
+        description: 'What the penalty network reads: raw frames, VQ-VAE codes, or both agents'
+        required: false
+        default: 'both'
+        type: choice
+        options:
+          - raw
+          - vqvae
+          - both
+      num_seeds:
+        description: 'Number of seeds to run (1 to 10); exactly this many jobs per agent are created'
+        required: false
+        default: '1'
+      total_timesteps:
+        description: 'Environment steps per run'
+        required: false
+        default: '100000'
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  matrix:
+    # Turns the inputs into the seed list [1, ..., N] and the agent list, so that only the requested runs become jobs.
+    name: Resolve seeds and agents
+    runs-on: ubuntu-latest
+    outputs:
+      seeds: ${{ steps.resolve.outputs.seeds }}
+      agents: ${{ steps.resolve.outputs.agents }}
+    steps:
+      - id: resolve
+        run: |
+          N="${{ github.event.inputs.num_seeds || '1' }}"
+          if ! [ "$N" -ge 1 ] 2>/dev/null; then
+            echo "num_seeds must be a positive integer, got '$N'"
+            exit 1
+          fi
+          if [ "$N" -gt 10 ]; then N=10; fi
+          echo "seeds=[$(seq -s, 1 "$N")]" >> "$GITHUB_OUTPUT"
+          case "${{ github.event.inputs.state_space || 'both' }}" in
+            raw)   AGENTS='["ddqn_baseline", "ddqn_learned_penalty_raw"]' ;;
+            vqvae) AGENTS='["ddqn_baseline", "ddqn_learned_penalty_vqvae"]' ;;
+            *)     AGENTS='["ddqn_baseline", "ddqn_learned_penalty_raw", "ddqn_learned_penalty_vqvae"]' ;;
+          esac
+          echo "agents=$AGENTS" >> "$GITHUB_OUTPUT"
+          echo "Seeds: 1..$N  Agents: $AGENTS"
+
+  train:
+    name: Train (${{ matrix.agent }}, ${{ github.event.inputs.game || 'DemonAttack' }}, seed ${{ matrix.seed }})
+    needs: matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false  # If one run fails, keep running the others
+      matrix:
+        agent: ${{ fromJSON(needs.matrix.outputs.agents) }}
+        seed: ${{ fromJSON(needs.matrix.outputs.seeds) }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          # the CPU build of torch: the runners have no GPU and the CUDA build is 2 GB
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements_atari.txt
+
+      - name: Run Agent
+        run: |
+          AGENT="${{ matrix.agent }}"
+          if [ "$AGENT" = "ddqn_baseline" ]; then
+            AGENT_FLAGS="--agent ddqn_baseline"
+          else
+            # ddqn_learned_penalty_raw -> --agent ddqn_learned_penalty --state-space raw (the suffix after the last "_")
+            AGENT_FLAGS="--agent ddqn_learned_penalty --state-space ${AGENT##*_}"
+          fi
+          python src/dqn_atari_learned_penalty.py $AGENT_FLAGS \
+            --env-id "ALE/${{ github.event.inputs.game || 'DemonAttack' }}-v5" \
+            --seed ${{ matrix.seed }} \
+            --total-timesteps ${{ github.event.inputs.total_timesteps || '100000' }}
+
+      - name: Upload Run Results
+        uses: actions/upload-artifact@v4
+        with:
+          name: result_atari_lp_${{ matrix.agent }}_${{ github.event.inputs.game || 'DemonAttack' }}_seed${{ matrix.seed }}
+          path: results/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  plot:
+    name: Generate Plots & Push to Repo
+    needs: train  # Wait for all matrix training jobs to finish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # Needed to push commits back to the repo
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install numpy matplotlib
+
+      - name: Download all results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: result_atari_lp_*
+          path: results/
+          merge-multiple: true
+
+      - name: Upload All Combined Results Zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: all_combined_results_atari_learned_penalty_${{ github.event.inputs.game || 'DemonAttack' }}
+          path: results/
+          retention-days: 14
+
+      - name: Generate Plots
+        run: |
+          GAME="${{ github.event.inputs.game || 'DemonAttack' }}"
+          PLOTS_DIR="plots/plots_atari_learned_penalty_${GAME}_$(date +'%Y%m%d_%H%M%S')"
+          # episodic return and episode length of every agent; the penalty network's outputs, shares and loss
+          python src/plot_game_learned_penalty.py --env-id "ALE/${GAME}-v5" --plots-dir "$PLOTS_DIR"
+
+      - name: Commit and Push Plots
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+
+          git add plots/
+          git commit -m "Auto-generated Atari learned-penalty plots" || echo "No changes to commit"
+          git pull --rebase origin main
+          git push origin main

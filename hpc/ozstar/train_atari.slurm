@@ -62,6 +62,16 @@ case "$AGENT" in
       --total-timesteps "$TIMESTEPS" \
       --results-dir "$RESULTS_DIR"
     ;;
+  # ── Learned penalty on the Q-values (full action space); the suffix names what the penalty network reads ──
+  ddqn_learned_penalty_raw|ddqn_learned_penalty_vqvae)
+    srun python "$SCRIPT_DIR/dqn_atari_learned_penalty.py" \
+      --env-id "$ENV_ID" \
+      --agent ddqn_learned_penalty \
+      --state-space "${AGENT##*_}" \
+      --seed "$SEED" \
+      --total-timesteps "$TIMESTEPS" \
+      --results-dir "$RESULTS_DIR"
+    ;;
   *)
     echo "Unknown agent: $AGENT" >&2
     exit 2
