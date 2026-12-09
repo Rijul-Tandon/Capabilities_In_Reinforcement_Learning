@@ -3,12 +3,15 @@ name: Run MinAtar Learned-Penalty Experiments
 # Tests the learned penalty on one MinAtar game (src/dqn_minatar_learned_penalty.py; 10x10 observations, 6 actions of
 # which a game uses only some).  Two Double DQN agents run on the same seeds and are plotted together:
 #   ddqn_baseline:         Q-network trained on the original reward, action = argmax_a Q(s, a)
-#   ddqn_learned_penalty:  the same Q-network; a penalty network reads the change s - s'_a an action makes to the
-#                          observation (s'_a of every action from a copy of the game) and the agent takes
-#                          argmax_a [Q(s, a) - penalty(s, s'_a) * spread(s)].  The penalty network is trained by a
-#                          policy gradient on the original reward with the target Q-network as critic while epsilon
-#                          decays; the agent acts with a target copy of the penalty network.
-# Every hyperparameter is a constant of src/dqn_minatar_learned_penalty.py.
+#   ddqn_learned_penalty:  two agents side by side.  A critic is a complete baseline agent in its own copy of the
+#                          game (own actions, own replay buffer, original reward).  A penalty network reads a
+#                          transition as [s, s', s - s', s' - s] and gives it a penalty between 0 and -1.  An actor,
+#                          the agent that is evaluated, is trained on the reward plus that penalty from its own replay
+#                          buffer.  No penalty for the first 25 % of training; then the penalty network (policy
+#                          gradient with the critic's advantage; s'_a of every action from a copy of the actor's
+#                          game) and the actor train in turns until 75 %.
+# Epsilon decays as a square root of the remaining decay time.  Every hyperparameter is a constant of
+# src/dqn_minatar_learned_penalty.py.
 
 on:
   workflow_dispatch:  # Trigger manually from GitHub UI or `gh workflow run`

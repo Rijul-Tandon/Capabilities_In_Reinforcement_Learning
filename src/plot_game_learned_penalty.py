@@ -1,7 +1,7 @@
 """Plots of the learned-penalty runs of one game, Atari (dqn_atari_learned_penalty.py, --env-id ALE/<game>-v5) or
 MinAtar (dqn_minatar_learned_penalty.py, --env-id minatar_<game>): the episodic return and episode length of every agent
 over training as the mean over seeds, and for the learned-penalty agents the network's outputs, the shares of actions
-held back and of choices changed, and its loss."""
+penalised and of greedy choices affected, and its loss."""
 
 import argparse
 import csv
@@ -23,15 +23,16 @@ RETURN_WINDOW = 20      # episodes averaged in the return and length curves
 GRID_POINTS = 200       # points of the common step grid on which the seeds are averaged
 # metrics.csv column -> curve label; the penalty outputs (0 to 1) and the shares (0 to 1) are drawn in separate figures
 PENALTY_OUTPUT_COLUMNS = {
-    "penalty_no_change": "transition that changes nothing (zero input)",
+    "penalty_no_change": "transitions that change nothing",
     "penalty_taken": "transitions the agent made",
+    "penalty_greedy": "transitions the agent chose greedily (MinAtar)",
     "penalty_noop_like": "actions with NOOP's outcome",
     "penalty_distinct": "actions with another outcome",
 }
 PENALTY_SHARE_COLUMNS = {
     "noop_like_share": "share of actions with NOOP's outcome",
-    "penalty_flag_share": "share of actions held back (penalty 1)",
-    "penalty_changed_action_share": "share of greedy choices changed by the penalty",
+    "penalty_flag_share": "share of actions held back, penalty 1 (Atari)",
+    "penalty_changed_action_share": "share of greedy choices changed by the penalty (Atari)",
 }
 
 
@@ -148,8 +149,9 @@ def main():
                         "Episodic return", plots_dir / "episodic_return.png")
     plot_episode_curves(runs_by_agent, "episodic_length", f"{game}: episode length (moving average over {RETURN_WINDOW} episodes)",
                         "Steps per episode", plots_dir / "episode_length.png")
+    # Atari: the output is rounded at 0.5 to a penalty of 0 or 1, hence the line; MinAtar: the penalty is -1 times the output
     plot_penalty_curves(runs_by_agent, PENALTY_OUTPUT_COLUMNS, "Penalty network output", "Output (0 to 1)",
-                        plots_dir / "learned_penalty_values.png", half_line=True)
+                        plots_dir / "learned_penalty_values.png", half_line=args.env_id.startswith("ALE/"))
     plot_penalty_curves(runs_by_agent, PENALTY_SHARE_COLUMNS, "Penalty shares at greedy choices", "Share",
                         plots_dir / "learned_penalty_shares.png")
     plot_penalty_curves(runs_by_agent, {"penalty_loss": "policy-gradient loss"}, "Penalty network loss", "Loss",

@@ -4,15 +4,14 @@ name: Run Learned-Penalty Experiments (MiniGrid, 200k Steps)
 # plotted together:
 #   ddqn_baseline:        Q-network trained on the original reward, action = argmax_a Q(s, a)
 #   ddqn_reward_shaping:  the manual penalty PENALTY (-1) is added to the reward whenever the observation does not change
-#   ddqn_learned_penalty: the Q-network is trained on the original reward, as the baseline.  A second network, the
-#                         penalty network, reads the change s - s' that a transition makes to the observation and gives
-#                         its penalty in (0, 1).  The agent takes argmax_a [Q(s, a) - penalty(s, s'_a)], where s'_a
-#                         is the state that action a led to the last time it was taken in s (a transition table built
-#                         from the agent's own transitions).  The penalty network is trained by a policy gradient on
-#                         the original reward with the target Q-network as critic (its Q-values held fixed), from the
-#                         first goal to the end of the epsilon decay; the agent acts with a target copy of the penalty
-#                         network, refreshed with the target Q-network.
-# For every agent, epsilon stays at 1 until the first goal and decays from there.
+#   ddqn_learned_penalty: two agents side by side.  A critic is a complete baseline agent in its own copy of the
+#                         environment (own actions, own replay buffer, original reward).  A penalty network reads a
+#                         transition as [s, s', s - s', s' - s] and gives it a penalty between 0 and -1.  An actor,
+#                         the agent that is evaluated, is trained on the reward plus that penalty from its own replay
+#                         buffer.  No penalty for the first 25 % of training; then the penalty network (policy
+#                         gradient with the critic's advantage) and the actor train in turns until 75 %.  One run
+#                         takes twice the environment steps of a baseline run.
+# Epsilon decays as a square root of the remaining decay time (higher than the straight line all the way).
 # PENALTY and the PENALTY_* settings are constants of src/dqn_common.py.
 
 on:
@@ -149,18 +148,16 @@ jobs:
             echo "Generating all plots for $env in $PLOTS_DIR..."
             # Learning curves: baseline vs manual penalty vs learned penalty on the same axes
             python src/plot_comparison.py --env-id $env --plots-dir "${PLOTS_DIR}/reward_comparison"
-            # Q-values of the agents, once per shaped agent (the script writes fixed file names, hence one folder each).
-            # For the learned-penalty agent the action written in a cell is the one it takes, argmax [Q - penalty].
+            # Q-values of the agents, once per shaped agent (the script writes fixed file names, hence one folder each)
             python src/plot_q_values.py --env-id $env --plots-dir "${PLOTS_DIR}/visualizing_q_values_manual_penalty" \
               --compare ddqn_baseline ddqn_reward_shaping --label-a "Baseline DDQN" --label-b "RS-DDQN"
             python src/plot_q_values.py --env-id $env --plots-dir "${PLOTS_DIR}/visualizing_q_values_learned_penalty" \
               --compare ddqn_baseline ddqn_learned_penalty --label-a "Baseline DDQN" --label-b "LP-DDQN (learned penalty)"
-            # Navigation heat maps of evaluation episodes (one column per agent; the learned-penalty agent acts by
-            # argmax [Q - penalty], as in training) and the irrelevant-action report of the training runs
+            # Navigation heat maps of evaluation episodes (one column per agent) and the irrelevant-action report of the training runs
             python src/plot_state_action_freq.py --env-id $env --plots-dir "${PLOTS_DIR}/reward_comparison"
             python src/plot_training_action_freq.py --env-id $env --plots-dir "${PLOTS_DIR}/action_freq"
-            # The learned penalty over training: its value for a transition that changes nothing and for the moving
-            # transitions, how often it changed the agent's action, its loss), the penalty maps on the grid; stuck rate and episode length of all agents
+            # The learned penalty over training: its value for the transitions that change nothing, the moving ones and
+            # those chosen greedily, its loss, the penalty maps on the grid; stuck rate and episode length of all agents
             python src/plot_learned_penalty.py --env-id $env --plots-dir "${PLOTS_DIR}/learned_penalty"
           done
 

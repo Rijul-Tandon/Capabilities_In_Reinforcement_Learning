@@ -1,7 +1,7 @@
-"""What the penalty network learned: its output over training for a transition that changes nothing and for the
-moving transitions (the penalty is 1 above 0.5), how often the penalty changed the agent's action, its loss, the stuck
-rate and episode length of all agents, and penalty maps: the trained network's output for every action the agent
-tried in every state, drawn on the grid (one panel per facing direction, one figure per task stage)."""
+"""What the penalty network learned: its output over training (the penalty is -1 times it) for the transitions that
+changed nothing, for the moving ones and for those the agent chose greedily, its loss, the stuck rate and episode
+length of all agents, and penalty maps: the trained network's output for every action the agent tried in every
+state, drawn on the grid (one panel per facing direction, one figure per task stage)."""
 
 import argparse
 import csv
@@ -15,7 +15,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 
-from dqn_common import HIDDEN_SIZE, TransitionPenaltyNetwork, TransitionTable, action_names, make_env
+from dqn_common import HIDDEN_SIZE, TransitionPenaltyNetwork, TransitionTable, action_names, make_env, transition_inputs
 
 # experiment name, legend label, colour (the same colours as plot_comparison.py)
 AGENTS = [
@@ -117,14 +117,16 @@ def plot_curve_over_seeds(ax, runs, log_name, column, bin_edges, colour, label):
     return True
 
 
-def draw_first_goal_lines(ax, learned_runs):
-    """One dashed line per seed at its first goal: the penalty network is trained only from there on."""
-    label = "first goal: epsilon starts to decay and the penalty network starts training (one line per seed)"
-    for run in learned_runs.values():
-        goal_steps = [float(row["global_step"]) for row in run["episodes"] if row.get("goal_reached") == "1"]
-        if goal_steps:
-            ax.axvline(min(goal_steps), color="grey", linestyle="--", linewidth=0.8, label=label)
-            label = None            # only the first line gets a legend entry
+def draw_phase_lines(ax, learned_runs):
+    """Two dashed lines: where the warm-up (no penalty) ends and where the turns of penalty network and actor end."""
+    config = next(iter(learned_runs.values()))["config"]        # the schedule is the same for every seed
+    if "penalty_start_fraction" not in config:                  # a run of an earlier version of the trainer
+        return
+    total_timesteps = config["total_timesteps"]
+    ax.axvline(config["penalty_start_fraction"] * total_timesteps, color="grey", linestyle="--", linewidth=0.8,
+               label="end of the warm-up: the turns of penalty network and actor start")
+    ax.axvline(config["penalty_end_fraction"] * total_timesteps, color="grey", linestyle=":", linewidth=0.8,
+               label="end of the turns: the actor trains on")
 
 
 def plot_training_curves(env_id, runs_by_agent, learned_runs, learned_label, plots_dir, num_bins):
@@ -141,36 +143,24 @@ def plot_training_curves(env_id, runs_by_agent, learned_runs, learned_label, plo
     bin_edges = np.linspace(0, last_step + 1, num_bins + 1)     # + 1 so that the last logged step falls inside the last bin
 
     if learned_runs:
-        # The penalty network's output (0 to 1), which is rounded to the penalty: 1 above 0.5, else 0.  Every
-        # transition that changes nothing has the same input (s - s' = 0) and so the same output; the moving
-        # transitions are averaged over the agent's recent steps.
+        # The penalty network's output (0 to 1; the penalty of a transition is -1 times it), averaged over the agent's
+        # recent transitions that changed nothing, its recent moving ones and those made by a greedy choice
         fig, ax = plt.subplots(figsize=(7, 4))
-        plot_curve_over_seeds(ax, learned_runs, "metrics", "penalty_stuck", bin_edges, "#d62728", "transition that changes nothing (s - s' = 0)")
-        plot_curve_over_seeds(ax, learned_runs, "metrics", "penalty_move", bin_edges, "#2ca02c", "moving transitions (mean over recent steps)")
-        ax.axhline(0.5, color="black", linestyle=":", linewidth=1.0, label="0.5: the penalty is 1 above this line, 0 below")
-        draw_first_goal_lines(ax, learned_runs)
+        plot_curve_over_seeds(ax, learned_runs, "metrics", "penalty_stuck", bin_edges, "#d62728", "transitions that changed nothing")
+        plot_curve_over_seeds(ax, learned_runs, "metrics", "penalty_move", bin_edges, "#2ca02c", "moving transitions")
+        plot_curve_over_seeds(ax, learned_runs, "metrics", "penalty_greedy", bin_edges, "#9467bd", "transitions the agent chose greedily")
+        draw_phase_lines(ax, learned_runs)
         ax.set_ylim(-0.02, 1.02)
-        ax.legend(loc="best", fontsize=9)
-        style_axes(ax, "Training step", "output of the penalty network", f"{learned_label}: the learned penalty\n{env_id}")
+        ax.legend(loc="best", fontsize=8)
+        style_axes(ax, "Training step", "output of the penalty network (penalty = -1 x output)", f"{learned_label}: the learned penalty\n{env_id}")
         fig.tight_layout()
         fig.savefig(plots_dir / "learned_penalty_values.png", dpi=150, bbox_inches="tight")
-        plt.close(fig)
-
-        # How often the penalty mattered: the share of the greedy choices in which argmax [Q - penalty] differed from argmax Q
-        fig, ax = plt.subplots(figsize=(7, 4))
-        plot_curve_over_seeds(ax, learned_runs, "metrics", "penalty_changed_action_share", bin_edges, "#9467bd", "greedy choices changed by the penalty")
-        draw_first_goal_lines(ax, learned_runs)
-        ax.set_ylim(-0.02, 1.02)
-        ax.legend(loc="best", fontsize=9)
-        style_axes(ax, "Training step", "share of the recent greedy choices", f"{learned_label}: how often the penalty changed the action\n{env_id}")
-        fig.tight_layout()
-        fig.savefig(plots_dir / "learned_penalty_changed_action_share.png", dpi=150, bbox_inches="tight")
         plt.close(fig)
 
         # The policy-gradient loss of the penalty network
         fig, ax = plt.subplots(figsize=(7, 4))
         if plot_curve_over_seeds(ax, learned_runs, "metrics", "penalty_loss", bin_edges, "#2ca02c", "policy-gradient loss of the penalty network"):
-            draw_first_goal_lines(ax, learned_runs)
+            draw_phase_lines(ax, learned_runs)
             ax.legend(loc="best", fontsize=9)
             style_axes(ax, "Training step", "loss of the latest step", f"{learned_label}: penalty-network loss\n{env_id}")
             fig.tight_layout()
@@ -247,7 +237,7 @@ def rate_transitions(run_dir, num_actions, width, height, device):
         for (observation_bytes, action), next_observation in table.next_observation_of.items():
             observation = np.frombuffer(observation_bytes, dtype=np.float32)
             x, y, direction, has_key, door_open = decode_state(observation, width, height)
-            rating = float(penalty_net(torch.tensor(observation - next_observation, device=device).unsqueeze(0)).item())
+            rating = float(penalty_net(transition_inputs(torch.tensor(observation, device=device), torch.tensor(next_observation, device=device)).unsqueeze(0)).item())
             ratings[(x, y, direction, has_key, door_open, action)] = (rating, bool(np.array_equal(observation, next_observation)))
     return ratings
 
@@ -285,8 +275,8 @@ MARK_SHAPES = {
 
 def plot_penalty_map(env_id, run_title, file_tag, ratings, agent_action_names, walls, marks, has_key, door_open, plots_dir, subtitle):
     """One figure for one task stage (has_key, door_open): a panel per facing direction of the agent, and in every cell
-    one mark per action the agent took from that state, coloured by the network's output and outlined in black
-    where the penalty is 1 (output above 0.5).  Nothing is averaged."""
+    one mark per action the agent took from that state, coloured by the network's output (the penalty is -1 times it).
+    Nothing is averaged."""
     width, height = walls.shape
     colour_map = plt.get_cmap("Reds")
     panel_size = max(4.5, 0.62 * width)         # inches; grows with the grid so that the marks stay readable
@@ -311,19 +301,15 @@ def plot_penalty_map(env_id, run_title, file_tag, ratings, agent_action_names, w
                         continue                # "drop" and "done" of the full action set have no mark
                     corners = [(x + along * facing_x - across * facing_y, y + along * facing_y + across * facing_x)
                                for along, across in MARK_SHAPES[mark]]
-                    # fill: the network's output; outline: thick black if it rounds to the penalty 1, thin grey if not
-                    penalised = rating > 0.5
-                    ax.add_patch(plt.Polygon(corners, facecolor=colour_map(rating), edgecolor="black" if penalised else "#999999",
-                                             linewidth=1.8 if penalised else 0.5, zorder=3))
+                    # fill: the network's output (white = no penalty, dark red = the full penalty of -1)
+                    ax.add_patch(plt.Polygon(corners, facecolor=colour_map(rating), edgecolor="#777777", linewidth=0.6, zorder=3))
 
-    fig.subplots_adjust(left=0.02, right=0.90, bottom=0.075, top=0.90, wspace=0.04, hspace=0.10)     # bottom: room for the three legend lines
+    fig.subplots_adjust(left=0.02, right=0.90, bottom=0.06, top=0.90, wspace=0.04, hspace=0.10)      # bottom: room for the two legend lines
     colour_bar = fig.colorbar(plt.cm.ScalarMappable(cmap=colour_map, norm=plt.Normalize(0, 1)), cax=fig.add_axes([0.92, 0.25, 0.018, 0.45]))
-    colour_bar.set_label("output of the penalty network  (above 0.5: penalty 1, the action is held back)", fontsize=9)
-    colour_bar.ax.axhline(0.5, color="black", linewidth=1.5)       # the rounding threshold
+    colour_bar.set_label("output of the penalty network  (penalty in the reward = -1 x output)", fontsize=9)
     colour_bar.set_ticks([0, 0.5, 1])
     fig.suptitle(f"{env_id}\nlearned penalty of each action, {run_title}\n{subtitle}", fontsize=11, fontweight="bold")
-    fig.text(0.46, 0.012, "thick black outline = penalty 1 (the action is held back)   thin grey outline = penalty 0\n"
-                          "arrow = forward   bar = forward, blocked   triangle = turn to that side   diamond = pickup   square = toggle\n"
+    fig.text(0.46, 0.012, "arrow = forward   bar = forward, blocked   triangle = turn to that side   diamond = pickup   square = toggle\n"
                           "S = Start   G = Goal   K = Key   D = Door   dark = wall   nothing drawn = the agent never took that action there",
              ha="center", va="bottom", fontsize=8.5, color="#444444")
     fig.savefig(plots_dir / f"{env_id}_penalty_map_{file_tag}.png", dpi=150, bbox_inches="tight")
@@ -346,8 +332,10 @@ def plot_penalty_maps(env_id, learned_runs, learned_label, plots_dir):
         agent_action_names = action_names(env_id, action_set, num_actions)
 
         ratings = rate_transitions(run["run_dir"], num_actions, width, height, device)
-        num_penalised = sum(rating > 0.5 for rating, _ in ratings.values())
-        subtitle = f"{learned_label}, seed {seed}: {num_penalised} of the {len(ratings)} (state, action) pairs the agent tried get penalty 1"
+        stuck_outputs = [rating for rating, unchanged in ratings.values() if unchanged]
+        moving_outputs = [rating for rating, unchanged in ratings.values() if not unchanged]
+        subtitle = (f"{learned_label}, seed {seed}: mean output {np.mean(stuck_outputs):.2f} for the {len(stuck_outputs)} pairs that changed nothing, "
+                    f"{np.mean(moving_outputs):.2f} for the {len(moving_outputs)} moving ones")
         # DoorKey has three task stages and the transitions of each are separate: one map per stage.
         # (file suffix, text for the title, key picked, door opened)
         if "DoorKey" in env_id:

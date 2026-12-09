@@ -11,7 +11,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 
-from dqn_common import HIDDEN_SIZE, QNetwork, TransitionPenaltyNetwork, TransitionTable, action_names, make_env, penalties_of_all_actions
+from dqn_common import HIDDEN_SIZE, QNetwork, action_names, make_env
 
 DIRECTION_ARROWS = {0: "→", 1: "↓", 2: "←", 3: "↑"}      # MiniGrid directions: 0 east, 1 south, 2 west, 3 north
 ACTION_ABBREVIATIONS = {"left": "L", "right": "R", "forward": "F", "pickup": "P", "drop": "Dp", "toggle": "T", "done": "Dn"}
@@ -38,9 +38,9 @@ def find_trained_models(results_dir, env_id, exp_name):
     return models
 
 
-def evaluate_agent(env, q_net, num_episodes, seed, epsilon, device, penalty_net=None, transition_table=None):
+def evaluate_agent(env, q_net, num_episodes, seed, epsilon, device):
     """Runs the agent for num_episodes episodes and returns where it stood and which actions it took there.
-    penalty_net and transition_table are given for the learned-penalty agent, which acts by argmax_a [Q(s, a) - penalty(s, s'_a)]."""
+    Every agent acts by argmax_a Q(s, a) (the learned penalty is in the Q-values of its agent, through the reward)."""
     # (width, height): number of steps the agent stood on each cell
     visit_counts = np.zeros((env.unwrapped.width, env.unwrapped.height), dtype=int)
     # (width, height, num_actions, 4): actions taken on each cell, by facing direction
@@ -57,9 +57,6 @@ def evaluate_agent(env, q_net, num_episodes, seed, epsilon, device, penalty_net=
             else:
                 with torch.no_grad():
                     q_values = q_net(torch.tensor(observation, dtype=torch.float32, device=device).unsqueeze(0)).squeeze(0)   # (num_actions,)
-                    if penalty_net is not None:
-                        # the learned penalty of every action, read from its last outcome in this state, as during training
-                        q_values = q_values - penalties_of_all_actions(penalty_net, transition_table, observation[None], device)[0]
                 # indices of all actions that share the highest Q-value
                 best_actions = (q_values == torch.max(q_values)).nonzero(as_tuple=True)[0].tolist()
                 action = int(random.choice(best_actions))       # ties are broken at random
@@ -128,14 +125,7 @@ def plot_evaluation(env_id, seed, epsilon, agents, num_episodes, action_set, plo
         q_net = QNetwork(observation_dim, num_actions, HIDDEN_SIZE).to(device)
         q_net.load_state_dict(torch.load(model_path, map_location=device))
         q_net.eval()
-        # the learned-penalty agent also saved its penalty network and its transition table (what every action did in every state)
-        penalty_net, transition_table = None, None
-        if (model_path.parent / "penalty_net.pt").exists() and (model_path.parent / "transition_table.npz").exists():
-            penalty_net = TransitionPenaltyNetwork(observation_dim, HIDDEN_SIZE).to(device)
-            penalty_net.load_state_dict(torch.load(model_path.parent / "penalty_net.pt", map_location=device))
-            penalty_net.eval()
-            transition_table = TransitionTable.load(model_path.parent / "transition_table.npz", num_actions)
-        visit_counts, state_action_counts = evaluate_agent(env, q_net, num_episodes, seed, epsilon, device, penalty_net, transition_table)
+        visit_counts, state_action_counts = evaluate_agent(env, q_net, num_episodes, seed, epsilon, device)
 
         # ---- layout markers ----
         # the start marker sits in the top-left corner of its cell, so it does not cover the text in the centre

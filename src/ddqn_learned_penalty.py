@@ -1,7 +1,7 @@
-"""Double DQN on MiniGrid with a learned penalty as a filter on the Q-values: the Q-network learns from the original
-reward, a second network reads the change s - s' of every action's last outcome and gives its penalty in (0, 1), and
-the agent takes argmax_a [Q(s, a) - penalty(s, s'_a)].  The penalty network is trained by a policy gradient on the
-original reward with the target Q-network as critic, from the first goal to the end of the epsilon decay.  See dqn_common.py."""
+"""Double DQN on MiniGrid with a learned penalty: a critic (a baseline agent in its own environment, original reward)
+runs beside an actor, a penalty network gives every transition [s, s', s - s', s' - s] a penalty between 0 and -1, and
+the actor learns the reward plus that penalty.  After a warm-up without penalty the penalty network (policy gradient
+with the critic's advantage) and the actor train in turns.  See dqn_common.py."""
 
 from dqn_common import parse_args, train
 

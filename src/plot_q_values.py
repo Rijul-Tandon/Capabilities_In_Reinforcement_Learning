@@ -1,6 +1,6 @@
 """Compares the Q-values of two trained agents: for every free cell and facing direction it draws max_a Q(s, a) of
-both agents as heat maps (one figure per task stage) and a bar chart of the mean maximum Q-value.  For the
-learned-penalty agent the action written in a cell is argmax_a [Q(s, a) - penalty(s, s'_a)], the one it takes."""
+both agents as heat maps (one figure per task stage) and a bar chart of the mean maximum Q-value.  The action written
+in a cell is the argmax of the Q-values (every agent acts by it; a penalty in the reward is already in the Q-values)."""
 
 import argparse
 import warnings
@@ -12,7 +12,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 
-from dqn_common import HIDDEN_SIZE, QNetwork, TransitionPenaltyNetwork, TransitionTable, action_names, make_env, penalties_of_all_actions
+from dqn_common import HIDDEN_SIZE, QNetwork, action_names, make_env
 
 DEFAULT_ENV_IDS = ["MiniGrid-Empty-Random-6x6-v0", "MiniGrid-DoorKey-6x6-v0"]      # used when --env-id is not given
 # Tried in this order when the requested --compare pair has no seed with a trained model for both agents
@@ -69,10 +69,8 @@ def wrapped_observation(env):
     return observation
 
 
-def compute_q_values(env, q_net, seed, device, stage, penalty_net=None, transition_table=None):
-    """Q(s, a) for every free cell and facing direction, in one task stage of the layout of this seed.
-    With the penalty network and the transition table of a learned-penalty agent, also the action it takes in every
-    state, argmax_a [Q(s, a) - penalty(s, s'_a)], as a (width, height, 4) array (-1 on walls); None otherwise."""
+def compute_q_values(env, q_net, seed, device, stage):
+    """Q(s, a) for every free cell and facing direction, in one task stage of the layout of this seed."""
     env.reset(seed=seed)
     grid = env.unwrapped.grid
     width, height = env.unwrapped.width, env.unwrapped.height
@@ -97,7 +95,6 @@ def compute_q_values(env, q_net, seed, device, stage, penalty_net=None, transiti
     # ---- place the agent on every free cell, facing every direction ----
     # (width, height, 4 directions, num_actions); stays NaN on wall cells
     q_values = np.full((width, height, 4, env.action_space.n), np.nan, dtype=np.float32)
-    chosen_actions = np.full((width, height, 4), -1, dtype=int) if penalty_net is not None else None
     wall_mask = np.zeros((width, height), dtype=bool)           # True on wall cells
     annotations = {tuple(env.unwrapped.agent_pos): "S"}         # {(x, y): "S" | "G" | "K" | "D"} for start, goal, key, door
     with torch.no_grad():
@@ -121,11 +118,7 @@ def compute_q_values(env, q_net, seed, device, stage, penalty_net=None, transiti
                     observation = wrapped_observation(env)
                     state_q_values = q_net(torch.tensor(observation, dtype=torch.float32, device=device).unsqueeze(0))     # (1, num_actions)
                     q_values[x, y, direction, :] = state_q_values.squeeze(0).cpu().numpy()
-                    if penalty_net is not None:
-                        # the learned penalty of every action, read from its last outcome in this state, as during training
-                        penalties = penalties_of_all_actions(penalty_net, transition_table, observation[None], device)       # (1, num_actions)
-                        chosen_actions[x, y, direction] = int(torch.argmax(state_q_values - penalties).item())
-    return q_values, wall_mask, annotations, chosen_actions
+    return q_values, wall_mask, annotations
 
 
 def action_symbol(action_name, facing_direction):
@@ -141,10 +134,9 @@ def action_symbol(action_name, facing_direction):
     return abbreviation
 
 
-def draw_max_q_panel(axis, q_values, wall_mask, annotations, facing_direction, action_labels, vmin_q, vmax_q, cell_font_size, chosen_actions=None):
+def draw_max_q_panel(axis, q_values, wall_mask, annotations, facing_direction, action_labels, vmin_q, vmax_q, cell_font_size):
     """One heatmap of max_a Q(s, a) for one agent and one facing direction.  Returns the image, for the colour bar."""
-    # q_values: (width, height, num_actions) for this facing direction; chosen_actions: (width, height), the action
-    # the learned-penalty agent takes, or None (the action written in a cell is then the argmax of the Q-values)
+    # q_values: (width, height, num_actions) for this facing direction; the action written in a cell is the argmax
     width, height = wall_mask.shape
     # smaller S / G / K / D letters on larger grids
     if width >= 10:
@@ -175,14 +167,11 @@ def draw_max_q_panel(axis, q_values, wall_mask, annotations, facing_direction, a
             if np.isnan(max_q_values[x, y]):
                 continue
             max_q = float(max_q_values[x, y])
-            if chosen_actions is not None:
-                best_action_symbols = [action_symbol(action_labels[chosen_actions[x, y]], facing_direction)]
-            else:
-                best_action_symbols = []        # every action whose Q-value ties with the maximum
-                for action_index, q_value in enumerate(q_values[x, y]):
-                    if np.isclose(q_value, max_q, atol=1e-5):
-                        symbol = action_symbol(action_labels[action_index], facing_direction)
-                        if symbol not in best_action_symbols:
+            best_action_symbols = []        # every action whose Q-value ties with the maximum
+            for action_index, q_value in enumerate(q_values[x, y]):
+                if np.isclose(q_value, max_q, atol=1e-5):
+                    symbol = action_symbol(action_labels[action_index], facing_direction)
+                    if symbol not in best_action_symbols:
                             best_action_symbols.append(symbol)
             # white text on the dark cells of the upper part of the colour scale
             text_color = "white" if (max_q_values[x, y] - vmin_q) / q_range > 0.6 else "black"
@@ -200,8 +189,7 @@ def draw_max_q_panel(axis, q_values, wall_mask, annotations, facing_direction, a
 
 def plot_stage_heatmaps(env_id, seed, stage_name, agents, wall_mask, annotations, action_labels, plots_dir):
     """Writes the combined 4 x 2 figure and the four per-direction figures of one seed and task stage."""
-    # agents: [(label, q_values, chosen_actions), (label, q_values, chosen_actions)], q_values of shape
-    # (width, height, 4 directions, num_actions); chosen_actions (width, height, 4) for a learned-penalty agent, else None
+    # agents: [(label, q_values), (label, q_values)], q_values of shape (width, height, 4 directions, num_actions)
     width, height = wall_mask.shape
     # font sizes of the text inside the cells: smaller on larger grids
     if width >= 10:
@@ -239,10 +227,10 @@ def plot_stage_heatmaps(env_id, seed, stage_name, agents, wall_mask, annotations
     stage_title = f" [{stage_name}]" if stage_name else ""
     figure.suptitle(f"{env_short}{stage_title}  —  {value_title} Comparison  (seed {seed})", fontsize=13, fontweight="bold", y=0.995)
     for row, (direction, direction_name) in enumerate(DIRECTION_ROWS):
-        for column, (agent_label, q_values, chosen_actions) in enumerate(agents):
+        for column, (agent_label, q_values) in enumerate(agents):
             axis = axes[row, column]
             image = draw_max_q_panel(axis, q_values[:, :, direction, :], wall_mask, annotations, direction, action_labels,
-                                     vmin_q, vmax_q, combined_font_size, None if chosen_actions is None else chosen_actions[:, :, direction])
+                                     vmin_q, vmax_q, combined_font_size)
             if row == 0:
                 axis.set_title(agent_label, fontsize=11, fontweight="bold", pad=6)
             if column == 0:
@@ -262,9 +250,9 @@ def plot_stage_heatmaps(env_id, seed, stage_name, agents, wall_mask, annotations
     for direction, direction_name in DIRECTION_ROWS:
         figure, axes = plt.subplots(1, 2, figsize=(max(10.0, width * 1.6), max(5.0, height * 0.8)), dpi=FIGURE_DPI)
         figure.patch.set_facecolor("white")
-        for column, (agent_label, q_values, chosen_actions) in enumerate(agents):
+        for column, (agent_label, q_values) in enumerate(agents):
             image = draw_max_q_panel(axes[column], q_values[:, :, direction, :], wall_mask, annotations, direction, action_labels,
-                                     vmin_q, vmax_q, direction_font_size, None if chosen_actions is None else chosen_actions[:, :, direction])
+                                     vmin_q, vmax_q, direction_font_size)
             axes[column].set_title(agent_label, fontsize=10, fontweight="bold", pad=6)
         figure.subplots_adjust(right=0.88, wspace=0.08)
         color_bar = figure.colorbar(image, cax=figure.add_axes([0.90, 0.18, 0.02, 0.64]))
@@ -404,29 +392,13 @@ def main():
             q_net_b = QNetwork(observation_dim, num_actions, HIDDEN_SIZE).to(device)
             q_net_b.load_state_dict(torch.load(models_b[seed], map_location=device, weights_only=True))
             q_net_b.eval()
-            # A learned-penalty agent also saved its penalty network and its transition table (what every action did in
-            # every state); with them the action it takes, argmax_a [Q(s, a) - penalty(s, s'_a)], is written in the cells.
-            penalty_nets, transition_tables, panel_labels = [], [], []
-            for model_path, label in ((models_a[seed], heatmap_label_a), (models_b[seed], heatmap_label_b)):
-                run_dir = model_path.parent
-                if (run_dir / "penalty_net.pt").exists() and (run_dir / "transition_table.npz").exists():
-                    penalty_net = TransitionPenaltyNetwork(observation_dim, HIDDEN_SIZE).to(device)
-                    penalty_net.load_state_dict(torch.load(run_dir / "penalty_net.pt", map_location=device, weights_only=True))
-                    penalty_net.eval()
-                    penalty_nets.append(penalty_net)
-                    transition_tables.append(TransitionTable.load(run_dir / "transition_table.npz", num_actions))
-                    panel_labels.append(f"{label}\naction = argmax [Q - penalty]")
-                else:
-                    penalty_nets.append(None)
-                    transition_tables.append(None)
-                    panel_labels.append(label)
 
             values_name, max_value_name = "Q-values", "max Q"       # what the console lines call the numbers
             for stage, stage_name in stages:
                 print(f"    Computing {label_a} {values_name} for {stage_name or 'Stage 1'} …")
-                q_values_a, wall_mask, annotations, chosen_actions_a = compute_q_values(env, q_net_a, seed, device, stage, penalty_nets[0], transition_tables[0])
+                q_values_a, wall_mask, annotations = compute_q_values(env, q_net_a, seed, device, stage)
                 print(f"    Computing {label_b} {values_name} for {stage_name or 'Stage 1'} …")
-                q_values_b, _, _, chosen_actions_b = compute_q_values(env, q_net_b, seed, device, stage, penalty_nets[1], transition_tables[1])
+                q_values_b, _, _ = compute_q_values(env, q_net_b, seed, device, stage)
 
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore", category=RuntimeWarning)        # wall cells are all-NaN
@@ -436,7 +408,7 @@ def main():
                 mean_max_q_b.append(stage_mean_b)
 
                 print(f"    Generating the directional heatmaps ({stage_name}) …")
-                plot_stage_heatmaps(env_id, seed, stage_name, [(panel_labels[0], q_values_a, chosen_actions_a), (panel_labels[1], q_values_b, chosen_actions_b)],
+                plot_stage_heatmaps(env_id, seed, stage_name, [(heatmap_label_a, q_values_a), (heatmap_label_b, q_values_b)],
                                     wall_mask, annotations, action_labels, args.plots_dir)
                 print(f"    {heatmap_label_a} avg {max_value_name} : {stage_mean_a:.4f}")
                 print(f"    {heatmap_label_b} avg {max_value_name} : {stage_mean_b:.4f}")
