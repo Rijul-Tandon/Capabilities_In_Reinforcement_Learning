@@ -154,7 +154,7 @@ def main():
                         plots_dir / "learned_penalty_values.png", half_line=args.env_id.startswith("ALE/"))
     plot_penalty_curves(runs_by_agent, PENALTY_SHARE_COLUMNS, "Penalty shares at greedy choices", "Share",
                         plots_dir / "learned_penalty_shares.png")
-    plot_penalty_curves(runs_by_agent, {"penalty_loss": "policy-gradient loss"}, "Penalty network loss", "Loss",
+    plot_penalty_curves(runs_by_agent, {"penalty_loss": "loss of the penalty network"}, "Penalty network loss", "Loss",
                         plots_dir / "learned_penalty_loss.png")
     print(f"Plots written to {plots_dir}")
 

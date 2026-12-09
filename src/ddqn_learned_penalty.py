@@ -1,7 +1,7 @@
 """Double DQN on MiniGrid with a learned penalty: a critic (a baseline agent in its own environment, original reward)
 runs beside an actor, a penalty network gives every transition [s, s', s - s', s' - s] a penalty between 0 and -1, and
-the actor learns the reward plus that penalty.  After a warm-up without penalty the penalty network (policy gradient
-with the critic's advantage) and the actor train in turns.  See dqn_common.py."""
+the actor learns the reward plus that penalty.  After a warm-up without penalty the penalty network (which maximises
+the critic's value of the actions the actor takes) and the actor train in turns.  See dqn_common.py."""
 
 from dqn_common import parse_args, train
 

@@ -7,9 +7,9 @@ name: Run MinAtar Learned-Penalty Experiments
 #                          game (own actions, own replay buffer, original reward).  A penalty network reads a
 #                          transition as [s, s', s - s', s' - s] and gives it a penalty between 0 and -1.  An actor,
 #                          the agent that is evaluated, is trained on the reward plus that penalty from its own replay
-#                          buffer.  No penalty for the first 25 % of training; then the penalty network (policy
-#                          gradient with the critic's advantage; s'_a of every action from a copy of the actor's
-#                          game) and the actor train in turns until 75 %.
+#                          buffer.  No penalty for the first 25 % of training; then the penalty network (it maximises
+#                          the critic's value of the actions the actor takes under its penalties; s'_a of every
+#                          action from a copy of the actor's game) and the actor train in turns until 75 %.
 # Epsilon decays as a square root of the remaining decay time.  Every hyperparameter is a constant of
 # src/dqn_minatar_learned_penalty.py.
 

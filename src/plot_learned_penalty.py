@@ -157,9 +157,9 @@ def plot_training_curves(env_id, runs_by_agent, learned_runs, learned_label, plo
         fig.savefig(plots_dir / "learned_penalty_values.png", dpi=150, bbox_inches="tight")
         plt.close(fig)
 
-        # The policy-gradient loss of the penalty network
+        # The loss of the penalty network: minus the critic's value of the actor's actions
         fig, ax = plt.subplots(figsize=(7, 4))
-        if plot_curve_over_seeds(ax, learned_runs, "metrics", "penalty_loss", bin_edges, "#2ca02c", "policy-gradient loss of the penalty network"):
+        if plot_curve_over_seeds(ax, learned_runs, "metrics", "penalty_loss", bin_edges, "#2ca02c", "loss of the penalty network"):
             draw_phase_lines(ax, learned_runs)
             ax.legend(loc="best", fontsize=9)
             style_axes(ax, "Training step", "loss of the latest step", f"{learned_label}: penalty-network loss\n{env_id}")

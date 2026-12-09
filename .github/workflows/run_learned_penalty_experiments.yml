@@ -8,9 +8,9 @@ name: Run Learned-Penalty Experiments (MiniGrid, 200k Steps)
 #                         environment (own actions, own replay buffer, original reward).  A penalty network reads a
 #                         transition as [s, s', s - s', s' - s] and gives it a penalty between 0 and -1.  An actor,
 #                         the agent that is evaluated, is trained on the reward plus that penalty from its own replay
-#                         buffer.  No penalty for the first 25 % of training; then the penalty network (policy
-#                         gradient with the critic's advantage) and the actor train in turns until 75 %.  One run
-#                         takes twice the environment steps of a baseline run.
+#                         buffer.  No penalty for the first 25 % of training; then the penalty network (it maximises
+#                         the critic's value of the actions the actor takes under its penalties) and the actor
+#                         train in turns until 75 %.  One run takes twice the environment steps of a baseline run.
 # Epsilon decays as a square root of the remaining decay time (higher than the straight line all the way).
 # PENALTY and the PENALTY_* settings are constants of src/dqn_common.py.
 

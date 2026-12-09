@@ -39,7 +39,7 @@ penalty comes from:
 |---|---|---|
 | none | Double DQN baseline | `src/ddqn_baseline.py` |
 | a fixed rule: the observation did not change | reward-shaped Double DQN | `src/ddqn_reward_shaping.py` |
-| a second network that reads the transition $[s, s', s - s', s' - s]$ and gives it a penalty between 0 and $-1$, trained by a policy gradient on the original reward with a critic that learns the original reward only | learned-penalty Double DQN | `src/ddqn_learned_penalty.py` |
+| a second network that reads the transition $[s, s', s - s', s' - s]$ and gives it a penalty between 0 and $-1$, trained to raise the value a critic (a baseline agent on the original reward) gives to the agent's choices | learned-penalty Double DQN | `src/ddqn_learned_penalty.py` |
 | a VQ-VAE: the discrete code of the state did not change | VQ-VAE "masked" agents | `src/dqn_vqvae_masked.py`, `src/dqn_atari_vqvae_masked.py` |
 
 ---
@@ -290,7 +290,7 @@ was the learning rate described above.)
 7. Every 10 steps, after the first 2,000: sample a batch, build the TD target, take one Adam step on the TD loss
    (`td_update`). The learned-penalty agent runs a second agent, the critic, beside this one: the critic takes its
    own environment step at every step and this TD step on a batch of its own buffer; the actor takes it on the
-   shaped reward, or, in the penalty network's turns, the penalty network takes a policy-gradient step instead
+   shaped reward, or, in the penalty network's turns, the penalty network takes a gradient step instead
    ([section 8.3](#83-the-three-updates)).
 8. Every 264 steps: copy $Q_\theta$ into the target network (and the critic into its target copy).
 9. Every 1,000 steps: write one row to `metrics.csv`.
@@ -333,14 +333,19 @@ penalty network between them:
 | Network | Environment and replay buffer | Trained on | Role |
 |---|---|---|---|
 | critic $Q^c$ | its own: it chooses its own epsilon-greedy actions | the **original** reward, exactly as the baseline | judges the actor's steps; never sees a penalty or a transition of the actor, so neither can damage it |
-| penalty network $q_\eta$ | batches of the actor's buffer | a policy gradient with the critic's advantage | gives every transition $(s, s')$ a penalty between 0 and $-1$ |
+| penalty network $q_\eta$ | the states of batches of the actor's buffer | the critic's value of the actions the actor takes under its penalties | gives every transition $(s, s')$ a penalty between 0 and $-1$ |
 | actor $Q_\theta$ | its own; the buffer stores the shaped reward and is emptied when the penalties change | the shaped reward $r + \text{penalty}(s, s')$ | the agent that is evaluated, $a = \arg\max_a Q_\theta(s, a)$: the reward-shaped agent with the network's penalty in place of the fixed rule |
 
 The critic is the baseline agent trained in parallel: one run of this agent takes two environment steps per
 timestep, one in each copy. The actor never receives the critic's weights and never bootstraps from it; the only
-thing that passes from the critic to the rest is the advantage it gives to the actor's steps.
+thing that passes from the critic to the rest is the value it gives to the actor's choices.
 
-(Three earlier designs are replaced by this one. A critic that learned from the actor's transitions, with the actor
+(Until 2026-12-09 the penalty network was trained by a policy gradient weighted by the critic's advantage of the
+step the actor took, $-A \log \pi_\eta(a \mid s)$ with $A = r + \gamma V^c(s') - V^c(s)$. In every run it ended with
+one value for all transitions: 1.00 in most runs, which is a step cost, and 0.00 in the others. $A \le 0$ pushed the
+transition taken towards more penalty only, and nothing in the loss held the common level of the penalties.)
+
+(Three earlier designs of the agent are replaced by this one. A critic that learned from the actor's transitions, with the actor
 restarting from the critic's weights at each of its turns, failed when the actor lost the goal: the critic lost its
 data with it. A filter, $\arg\max_a [Q(s, a) - \rho(s, s'_a)]$ on a Q-network
 trained on the original reward, collapsed at the end of the epsilon decay: the TD target bootstrapped on the action
@@ -408,7 +413,7 @@ Both agents act in their own environment at every step of every phase, with the 
 
 Every 10 environment steps, on batches of 128 transitions. There are **two replay buffers** of the same size: the
 critic's holds the critic's own transitions with the original reward $r$; the actor's holds the actor's own with the
-shaped reward $r + \text{penalty}_{\eta^-}(s, s')$ (and $r$ beside it, for the penalty network's update).
+shaped reward $r + \text{penalty}_{\eta^-}(s, s')$.
 
 **Critic** (every phase), the Double DQN step of the baseline, on a batch of the critic's buffer:
 
@@ -425,28 +430,37 @@ with the penalty of the snapshot $\eta^-$ then in force (0 in the warm-up), and 
 snapshot changes, so every batch carries the current penalties and no older ones. Through the bootstrapping, a penalised transition lowers not only its own Q-value
 but also the values of the states that lead to it.
 
-**Penalty network** (its turns), a policy gradient on a batch of the actor's buffer. argmax has no gradient, so the actor's
-choice is read as a policy, the softmax of its Q-values. The Q-value of action $a$ contains the penalty of its next
-step, $\text{penalty}(s, s'_a)$; the one the frozen actor learned is taken out and the one being trained put in:
+**Penalty network** (its turns), on the states $s$ of a batch of the actor's buffer. The idea in one line: the
+network gives new penalties, the actor acts by the argmax of its Q-values under them, and the critic's value of the
+action it then takes is what the network maximises. In three steps:
 
-$$\pi_\eta(a \mid s) = \operatorname{softmax}_a\Big(Q_\theta(s, a) - \text{penalty}_{\eta^-}(s, s'_a) + \text{penalty}_\eta(s, s'_a)\Big)$$
+1. *The actor's Q-values under the new penalties.* The actor was trained on rewards that held the old penalty
+   $\text{penalty}_{\eta^-}$, so $Q_\theta(s, a)$ already contains $\text{penalty}_{\eta^-}(s, s'_a)$ for its first
+   step. That one is taken out and the new one put in (without the subtraction the penalty of the step would be
+   counted twice):
 
-so the penalty network is the only trainable part of the logits ($s'_a$ from the transition table). The weight of a
-transition $(s, a, r, s')$ of the actor is the advantage of that step, judged by the target copy of the critic:
+   $$\tilde{Q}_\eta(s, a) = Q_\theta(s, a) - \text{penalty}_{\eta^-}(s, s'_a) + \text{penalty}_\eta(s, s'_a)$$
 
-$$A = r + \gamma \, V^c(s') \, (1 - \text{terminated}) - V^c(s), \qquad V^c(s) = \max_a Q^c_{\text{target}}(s, a)$$
+   $s'_a$ comes from the transition table (an unknown $s'_a$ has penalty 0 in both terms). When a turn starts
+   $\eta = \eta^-$ and $\tilde{Q}_\eta = Q_\theta$: the starting point is the actor as it is.
+2. *The action the actor takes.* It is $\arg\max_a \tilde{Q}_\eta(s, a)$, which has no gradient; its soft version
+   stands in for it, the probability of each action being the one taken:
 
-($r$ is the original reward of the step, which the actor's buffer keeps beside the shaped one: the critic knows
-nothing of penalties.)
+   $$\pi_\eta(a \mid s) = \operatorname{softmax}_a \tilde{Q}_\eta(s, a)$$
 
-$$L_{\text{penalty}}(\eta) = -\frac{1}{B} \sum_{i=1}^{B} A_i \, \log \pi_\eta(a_i \mid s_i)$$
+3. *The critic's value of that action*, from the target copy of the critic (original reward only), and the loss:
 
-one Adam step with learning rate `PENALTY_LR`, gradient clipped to norm 10. The advantage is about 0 for a step that
-did what the critic expected and negative for a step that did worse; it is never clearly positive, because $V^c$ is
-the value of the best action. A step with a negative advantage therefore raises the penalty of the transition that
-was taken and lowers the penalties of the other actions of that state. The penalty of the critic's best action is
-only ever lowered, that of every other action rises when it is taken: with a trained critic the network ends up
-giving about 0 to the critic's preferred transition of a state and close to $-1$ to the others it has seen.
+   $$L_{\text{penalty}}(\eta) = -\frac{1}{B} \sum_{i=1}^{B} \sum_a \pi_\eta(a \mid s_i) \, Q^c_{\text{target}}(s_i, a)$$
+
+One Adam step with learning rate `PENALTY_LR`, gradient clipped to norm 10. The gradient of the loss with
+respect to the penalty of one action is $\pi_\eta(a \mid s) \, \big(Q^c(s, a) - \sum_b \pi_\eta(b \mid s) Q^c(s, b)\big)$:
+the penalty of an action the critic values below the actor's average choice grows, that of an action above it
+shrinks. Every action of the state takes part, whichever one the actor actually took.
+
+**No regularisation.** The softmax does not change when all actions of a state get the same penalty, so this loss
+does not see the common level of the penalties of a state: nothing in it stops the network from giving every
+transition the same penalty. (A cost per penalty, $\lambda \cdot \text{mean} \; q_\eta$ added to the loss, and weight
+decay were tried on 2026-12-09 and taken out again before any GitHub run.)
 
 ### 8.4 What is recorded
 
@@ -459,7 +473,7 @@ of its recent transitions).
 | `penalty_stuck` | the mean output $q_\eta$ (0 to 1; the penalty is $-1$ times it) of the agent's recent transitions that changed nothing |
 | `penalty_move` | the mean output of its recent transitions that changed the observation |
 | `penalty_greedy` | the mean output of its recent transitions made by a greedy choice |
-| `penalty_loss` | the loss of the latest policy-gradient step |
+| `penalty_loss` | the loss $L_{\text{penalty}}$ of the latest step of the penalty network |
 | `critic_td_loss`, `critic_q_value` | TD loss and mean $Q^c(s, a)$ of the critic's latest step |
 | `critic_goal_rate` | share of the critic's own last 100 episodes that reached the goal: the baseline it is |
 
@@ -491,7 +505,7 @@ useless:
 | Method | Rule | Works on |
 |---|---|---|
 | Manual stuck penalty | the observation is unchanged | MiniGrid |
-| Learned penalty | a network reads the transition $[s, s', s - s', s' - s]$ and is trained by a policy gradient on the original reward ([section 8](#8-the-learned-penalty), [9.2](#92-the-learned-penalty-on-atari), [9.3](#93-the-learned-penalty-on-minatar)) | MiniGrid, Atari, MinAtar |
+| Learned penalty | a network reads the transition $[s, s', s - s', s' - s]$ and is trained from the values of the original reward ([section 8](#8-the-learned-penalty), [9.2](#92-the-learned-penalty-on-atari), [9.3](#93-the-learned-penalty-on-minatar)) | MiniGrid, Atari, MinAtar |
 | VQ-VAE penalty | the discrete code of the state is unchanged | classic control, Atari |
 
 ### 9.1 VQ-VAE penalty for continuous states and pixels
@@ -597,7 +611,7 @@ observation is a 10×10 grid with 4 to 10 binary channels; every game has the sa
 `right`, `down`, `fire`) but uses only some of them (Breakout: `left`, `right`; Freeway: `up`, `down`; Space
 Invaders: `left`, `right`, `fire`), so the others are no-ops everywhere, and the used ones are no-ops in some
 states (a move against a wall). No VQ-VAE is needed, and no table: the game is a small Python object, so `s'_a` of
-every action (which the policy-gradient step needs) is read from a deep copy of it at every step. The copy includes
+every action (which the penalty network's update needs) is read from a deep copy of it at every step. The copy includes
 the game's random number generator, hence it is exact once sticky actions are switched off (the trainer sets
 `sticky_action_prob = 0` for both agents), and the six copies cost about 3 ms per step.
 
@@ -612,7 +626,8 @@ the game's random number generator, hence it is exact once sticky actions are sw
 - Critic, actor, schedule and the three updates are those of [8.2](#82-the-schedule) and
   [8.3](#83-the-three-updates): the critic is a baseline agent in its own copy of the game (seeded differently, so
   it meets its own random events) with its own replay buffer; no penalty for the first 25% of training, then turns of
-  `PENALTY_TURN_STEPS` $= 10{,}000$ steps (one update per step) until 75%, then the actor to the end. `s'_a` is
+  `PENALTY_TURN_STEPS` $= 10{,}000$ steps (one update per step) until 75%, then the actor to the end.
+  `s'_a` is
   taken from copies of the actor's game only and stored in the actor's buffer.
 - Recorded: `penalty_no_change` is the mean output for the transitions the agent made that changed nothing,
   `penalty_taken` for all the transitions it made, `penalty_greedy` for those made by a greedy choice; at greedy
