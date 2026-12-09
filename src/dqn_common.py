@@ -108,15 +108,15 @@ def parse_args(default_exp_name):
 
     # Settings that depend on the grid size named in --env-id (larger grids train longer and keep exploring more)
     if "10x10" in args.env_id:
-        grid_total_timesteps = 1_000_000
+        grid_total_timesteps = 5_000_000
         args.exploration_fraction = 0.80        # epsilon decays over this fraction of training
         args.end_epsilon = 0.1                  # epsilon stays at this value after the decay
     elif "8x8" in args.env_id:
-        grid_total_timesteps = 500_000
+        grid_total_timesteps = 1000_000
         args.exploration_fraction = 0.50
         args.end_epsilon = 0.01
     else:                                       # 6x6, and environments without one of the sizes above in their name
-        grid_total_timesteps = 200_000
+        grid_total_timesteps = 2000_000
         args.exploration_fraction = 0.50
         args.end_epsilon = 0.01
     if args.total_timesteps is None:
