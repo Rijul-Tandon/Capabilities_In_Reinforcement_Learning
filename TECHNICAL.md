@@ -333,7 +333,7 @@ penalty network between them:
 | Network | Environment and replay buffer | Trained on | Role |
 |---|---|---|---|
 | critic $Q^c$ | its own: it chooses its own epsilon-greedy actions | the **original** reward, exactly as the baseline | judges the actor's steps; never sees a penalty or a transition of the actor, so neither can damage it |
-| penalty network $q_\eta$ | the states of batches of the actor's buffer | the critic's value of the actions the actor takes under its penalties | gives every transition $(s, s')$ a penalty between 0 and $-1$ |
+| penalty network $q_\eta$ | the states of batches of the actor's buffer | the critic's value of the actions the actor takes under its penalties | gives every transition a score; inside each state the scores are rescaled to penalties from 0 (smallest score) to $-1$ (largest score) |
 | actor $Q_\theta$ | its own; the buffer stores the shaped reward and is emptied when the penalties change | the shaped reward $r + \text{penalty}(s, s')$ | the agent that is evaluated, $a = \arg\max_a Q_\theta(s, a)$: the reward-shaped agent with the network's penalty in place of the fixed rule |
 
 The critic is the baseline agent trained in parallel: one run of this agent takes two environment steps per
@@ -359,24 +359,38 @@ The code is in [`src/dqn_common.py`](src/dqn_common.py): the classes `Transition
 
 ### 8.1 The penalty network and the transition table
 
-**The penalty network** (`TransitionPenaltyNetwork`) reads a transition and gives one number in (0, 1); the penalty
-of the transition is `PENALTY` $= -1$ times that number:
+**The penalty network** (`TransitionPenaltyNetwork`) reads a transition and gives it one number, a score
+$z_\eta(s, s')$ (any real number):
 
 ```
-[ s, s', s - s', s' - s ] (4 x 112 / 196 / 304) -> Linear(256) -> ReLU -> Linear(256) -> ReLU -> Linear(1) -> sigmoid = output in (0, 1)
+[ s, s', s - s', s' - s ] (4 x 112 / 196 / 304) -> Linear(256) -> ReLU -> Linear(256) -> ReLU -> Linear(1) = score
 ```
-
-$$q_\eta(s, s') = \sigma\big(\text{logit}_\eta([\,s,\ s',\ s - s',\ s' - s\,])\big) \in (0, 1), \qquad \text{penalty}_\eta(s, s') = -\,q_\eta(s, s') \in (-1, 0)$$
 
 - The input (`transition_inputs`) is the two observation vectors of
   [section 5.1](#51-observation-vector-input-of-the-q-network) and their difference both ways. The difference parts
   are all zeros exactly when the action changed nothing, which is what the manual penalty tests for; the two
   observations let the network rate the same change differently depending on where it happens.
 - The network has one output and never sees an action: it rates transitions, it does not choose.
-- There is no threshold and no rounding: the network decides how large the penalty is, anywhere between nothing and
-  the $-1$ of the manual rule.
-- The hidden layers start as the Q-network's do. The output layer starts with zero weights and the bias
-  `PENALTY_INITIAL_LOGIT` $= -2$, so every output starts at $\sigma(-2) = 0.12$ whatever its input.
+- The hidden layers start as the Q-network's do. The output layer starts with zero weights, so all scores are equal
+  at first.
+
+**From scores to penalties** (`penalties_of_all_actions`). The scores of the actions of one state are rescaled, the
+smallest to 0 and the largest to 1; the penalty is `PENALTY` $= -1$ times the result:
+
+$$q_\eta(s, a) = \frac{z_\eta(s, s'_a) - \min_b z_\eta(s, s'_b)}{\max_b z_\eta(s, s'_b) - \min_b z_\eta(s, s'_b) + 10^{-6}} \in [0, 1], \qquad \text{penalty}_\eta(s, s'_a) = -\,q_\eta(s, a) \in [-1, 0]$$
+
+The minimum and the maximum run over the actions $b$ of the state whose $s'_b$ is known (the transition table
+below); an action never taken in the state has penalty 0. Three things then hold in every state by construction:
+
+- **Not all 0:** the action with the largest score has the full penalty $-1$.
+- **Not all $-1$:** the action with the smallest score has no penalty, so there is never a step cost on every action.
+- **Not all the same:** both of the above hold at once.
+
+There is no weight, no threshold and no rounding. The network only decides the order of the actions of a state and
+how the ones in between are spaced. When the scores of a state are all equal (the starting point), or only one of
+its actions is known, the fraction is $0 / 10^{-6} = 0$: no action is penalised. The price is that the penalty of a
+step depends on the other actions of its state ($s'_a$ of every known action is looked up when the step is stored),
+and that the rule is strict: a state with two differently scored actions always has one fully penalised action.
 
 **The transition table** (`TransitionTable`) serves the training of the penalty network
 ([8.3](#83-the-three-updates)), which needs the state $s'_a$ every action $a$ leads to from $s$. It remembers what
@@ -448,19 +462,30 @@ action it then takes is what the network maximises. In three steps:
 
    $$\pi_\eta(a \mid s) = \operatorname{softmax}_a \tilde{Q}_\eta(s, a)$$
 
-3. *The critic's value of that action*, from the target copy of the critic (original reward only), and the loss:
+3. *The critic's value of that action*, from the target copy of the critic (original reward only), averaged over
+   the batch:
 
-   $$L_{\text{penalty}}(\eta) = -\frac{1}{B} \sum_{i=1}^{B} \sum_a \pi_\eta(a \mid s_i) \, Q^c_{\text{target}}(s_i, a)$$
+   $$V(\eta) = \frac{1}{B} \sum_{i=1}^{B} \sum_a \pi_\eta(a \mid s_i) \, Q^c_{\text{target}}(s_i, a)$$
 
-One Adam step with learning rate `PENALTY_LR`, gradient clipped to norm 10. The gradient of the loss with
-respect to the penalty of one action is $\pi_\eta(a \mid s) \, \big(Q^c(s, a) - \sum_b \pi_\eta(b \mid s) Q^c(s, b)\big)$:
-the penalty of an action the critic values below the actor's average choice grows, that of an action above it
-shrinks. Every action of the state takes part, whichever one the actor actually took.
+The gradient of $V$ with respect to the penalty of one action is, up to the factor $1/B$,
+$\pi_\eta(a \mid s) \, \big(Q^c(s, a) - \sum_b \pi_\eta(b \mid s) Q^c(s, b)\big)$:
+the penalty of an action the critic values above the actor's average choice moves towards 0, that of an action
+below it towards $-1$ (through the scores, and inside the limits the rescaling sets). Every action of the state takes part, whichever one the actor actually took.
 
-**No regularisation.** The softmax does not change when all actions of a state get the same penalty, so this loss
-does not see the common level of the penalties of a state: nothing in it stops the network from giving every
-transition the same penalty. (A cost per penalty, $\lambda \cdot \text{mean} \; q_\eta$ added to the loss, and weight
-decay were tried on 2026-12-09 and taken out again before any GitHub run.)
+The loss is $L_{\text{penalty}}(\eta) = -V(\eta)$ and nothing else.
+
+**No regularisation term.** The softmax does not change when all actions of a state get the same penalty, so $V$
+does not see the common level of the penalties of a state: with free penalties it can end with no transition
+penalised (the agent is the baseline) or with every transition penalised (a step cost, the baseline again). The
+rescaling of [8.1](#81-the-penalty-network-and-the-transition-table) fixes that level by construction (smallest 0,
+largest $-1$ in every state), so nothing has to be added to the loss. Regularisation terms were tried in place of
+the rescaling on 2026-12-09 / 10 and taken out before any GitHub run: on the share of penalised actions,
+$m (1 - m)$; on the norm of the penalties, $(\lVert P \rVert_2 / \sqrt{N} - 0.577)^2$; on a small variance,
+$\max(0, 0.01 - \text{Var}(P))$; and on a small standard deviation, $\max(0, 0.1 - \text{std}(P))$. In local runs on
+DoorKey (6x6 seeds 1 and 2, 8x8 seed 1) each of them lost at least one of the three runs: either the agent stood
+still on a free no-op while a step of its path was penalised, or all penalties still became alike.
+
+One Adam step with learning rate `PENALTY_LR`, gradient clipped to norm 10.
 
 ### 8.4 What is recorded
 
@@ -470,9 +495,9 @@ of its recent transitions).
 
 | Column | Content |
 |---|---|
-| `penalty_stuck` | the mean output $q_\eta$ (0 to 1; the penalty is $-1$ times it) of the agent's recent transitions that changed nothing |
-| `penalty_move` | the mean output of its recent transitions that changed the observation |
-| `penalty_greedy` | the mean output of its recent transitions made by a greedy choice |
+| `penalty_stuck` | the mean penalty size $q_\eta$ (0 to 1; the penalty is $-1$ times it) of the agent's recent transitions that changed nothing |
+| `penalty_move` | the mean penalty size of its recent transitions that changed the observation |
+| `penalty_greedy` | the mean penalty size of its recent transitions made by a greedy choice |
 | `penalty_loss` | the loss $L_{\text{penalty}}$ of the latest step of the penalty network |
 | `critic_td_loss`, `critic_q_value` | TD loss and mean $Q^c(s, a)$ of the critic's latest step |
 | `critic_goal_rate` | share of the critic's own last 100 episodes that reached the goal: the baseline it is |
@@ -482,7 +507,7 @@ time of each step (none in the warm-up). The run folder also holds `critic_net.p
 `transition_table.npz`; `q_net.pt` is the actor. `plot_learned_penalty.py` draws the penalty columns over training,
 with the end of the warm-up and the end of the turns marked, and the **penalty maps**: it runs the trained network
 on every (state, action) pair of the transition table and draws, for every cell and facing direction, one mark per
-action the agent tried there, coloured by the output $q_\eta$ (one figure per task stage; the state of a pair is
+action the agent tried there, coloured by the penalty size $q_\eta$ (one figure per task stage; the state of a pair is
 read off its observation vector).
 
 ---
@@ -620,18 +645,20 @@ the game's random number generator, hence it is exact once sticky actions are sw
   one update per step after 5,000 steps, target copy every 1,000 steps, $\epsilon$ from 1 to 0.1 over the first
   10% of training, as a square root as on MiniGrid). Episodes are cut at 10,000 steps (the games have no limit of
   their own, except Freeway).
-- Penalty network: the same layers with one sigmoid output, on the stacked channels $[s, s', s - s', s' - s]$
-  (the difference channels are all zeros when the action changes nothing); the penalty of a transition is
-  `PENALTY` $= -1$ times the output (a MinAtar point is worth $+1$).
+- Penalty network: the same layers with one output, the score, on the stacked channels $[s, s', s - s', s' - s]$
+  (the difference channels are all zeros when the action changes nothing). The scores of the six actions of a state
+  are rescaled to penalties as on MiniGrid ([8.1](#81-the-penalty-network-and-the-transition-table)): smallest
+  score 0, largest score `PENALTY` $= -1$ (a MinAtar point is worth $+1$). Every $s'_a$ is known here; when every
+  action leads to the same observation the scores are equal and no action is penalised.
 - Critic, actor, schedule and the three updates are those of [8.2](#82-the-schedule) and
   [8.3](#83-the-three-updates): the critic is a baseline agent in its own copy of the game (seeded differently, so
   it meets its own random events) with its own replay buffer; no penalty for the first 25% of training, then turns of
   `PENALTY_TURN_STEPS` $= 10{,}000$ steps (one update per step) until 75%, then the actor to the end.
   `s'_a` is
   taken from copies of the actor's game only and stored in the actor's buffer.
-- Recorded: `penalty_no_change` is the mean output for the transitions the agent made that changed nothing,
+- Recorded: `penalty_no_change` is the mean penalty size of the transitions the agent made that changed nothing,
   `penalty_taken` for all the transitions it made, `penalty_greedy` for those made by a greedy choice; at greedy
-  choices, the output for the actions whose copy of the game gives the same observation as `noop`'s
+  choices, the penalty size of the actions whose copy of the game gives the same observation as `noop`'s
   (`penalty_noop_like`) and for the other actions (`penalty_distinct`), and the share of such no-op actions
   (`noop_like_share`); the loss, and the critic's TD loss, mean Q-value and the mean return of its own last 100
   episodes (`critic_episodic_return`). In a random state
@@ -676,7 +703,7 @@ Training length and exploration follow from the grid size inside `dqn_common.py`
 | `reward_comparison/` | `plot_comparison.py`, `plot_state_action_freq.py` | original return, shaped return, goal rate and TD loss over training, per seed and as the mean over seeds; evaluation heat maps of visited cells and preferred actions |
 | `visualizing_q_values*/` | `plot_q_values.py` | $\max_a Q(s, a)$ of two agents for every cell, facing direction and task stage, with the argmax action written in the cell |
 | `action_freq/` | `plot_training_action_freq.py` | JSON report of the useless actions taken during training |
-| `learned_penalty/` | `plot_learned_penalty.py` | the learned penalty over training: the network's output (the penalty is $-1$ times it) for the transitions that change nothing, for the moving ones and for those chosen greedily, with the end of the warm-up and of the turns marked (`learned_penalty_values.png`), its loss (`learned_penalty_loss.png`); the penalty maps, one per seed and task stage (`<env>_penalty_map_seed<k>[_stage].png`): every action the agent tried in every state, coloured by the network's output, one panel per facing direction; the stuck rate and episode length of all agents (`stuck_rate_by_agent.png`, `episode_length_by_agent.png`) |
+| `learned_penalty/` | `plot_learned_penalty.py` | the learned penalty over training: the penalty size (0 to 1; the penalty is $-1$ times it) for the transitions that change nothing, for the moving ones and for those chosen greedily, with the end of the warm-up and of the turns marked (`learned_penalty_values.png`), its loss (`learned_penalty_loss.png`); the penalty maps, one per seed and task stage (`<env>_penalty_map_seed<k>[_stage].png`): every action the agent tried in every state, coloured by the network's output, one panel per facing direction; the stuck rate and episode length of all agents (`stuck_rate_by_agent.png`, `episode_length_by_agent.png`) |
 | run folder root | `statistical_analysis.py` (`run_experiments.yml` only) | paired Wilcoxon signed-rank test, reward shaping against the baseline |
 
 **`run_atari_learned_penalty.yml`** runs [section 9.2](#92-the-learned-penalty-on-atari) on one game, with its own

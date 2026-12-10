@@ -13,7 +13,7 @@ these agent types:
 | **Vanilla DQN** | `dqn_vanilla.py` | Standard DQN using the original TD target (`max_a Q_target`). Prone to Q-value overestimation. |
 | **DDQN Baseline** | `ddqn_baseline.py` | Double DQN — decouples action selection from evaluation to reduce overestimation. No reward shaping. |
 | **DDQN Reward-Shaped** | `ddqn_reward_shaping.py` | Same Double DQN with a fixed penalty (`-1.0`) when an action causes no observable state change (e.g., walking into a wall). |
-| **DDQN Learned Penalty** | `ddqn_learned_penalty.py` | Two agents side by side and a penalty network between them: a critic, which is a complete baseline agent in its own copy of the environment (own actions, own replay buffer, original reward); a penalty network that reads the transition `[s, s', s - s', s' - s]` and gives it a penalty between 0 and -1; and an actor, the agent that is evaluated: the reward-shaped agent with the penalty network's value in place of the fixed rule, whose replay buffer is emptied whenever its penalties change. After a warm-up without penalty the penalty network (it maximises the critic's value of the actions the actor takes under its penalties) and the actor train in turns. |
+| **DDQN Learned Penalty** | `ddqn_learned_penalty.py` | Two agents side by side and a penalty network between them: a critic, which is a complete baseline agent in its own copy of the environment (own actions, own replay buffer, original reward); a penalty network that reads the transition `[s, s', s - s', s' - s]` and gives it a score, the scores of the actions of one state being rescaled so that the action with the smallest score gets penalty 0 and the one with the largest gets -1; and an actor, the agent that is evaluated: the reward-shaped agent with the penalty network's value in place of the fixed rule, whose replay buffer is emptied whenever its penalties change. After a warm-up without penalty the penalty network (it maximises the critic's value of the actions the actor takes under its penalties) and the actor train in turns. |
 
 The penalties are a lightweight proxy for capability-aware learning: if an action
 is useless in a state, the agent should learn to avoid it there.
@@ -123,7 +123,7 @@ this table only repeats those values.
 | Train frequency | Every 10 environment steps |
 | Start epsilon | 1.0 (100% random) |
 | Penalty (reward shaping) | -1.0 |
-| Learned-penalty network | MLP that reads `[s, s', s - s', s' - s]`, 2 hidden layers × 256 units (the Q-network's size), one sigmoid output in (0, 1); penalty = -1 × output; Adam learning rate 1e-3 |
+| Learned-penalty network | MLP that reads `[s, s', s - s', s' - s]`, 2 hidden layers × 256 units (the Q-network's size), one output, the score of the transition; inside each state the scores are rescaled to penalties from 0 (smallest score) to -1 (largest score); Adam learning rate 1e-3 |
 | Learned-penalty schedule | no penalty for the first 25% of training (`PENALTY_START_FRACTION`; critic and actor both learn the original reward); then turns of 5,000 steps (`PENALTY_TURN_STEPS`), penalty network and actor alternating, until 75% (`PENALTY_END_FRACTION`); then the actor to the end |
 
 **Learning rate, changed on 2026-12-09 from 1.71e-3 to 3e-4.** With 1.71e-3 the baseline failed on DoorKey 8x8
@@ -165,8 +165,9 @@ by side, each in its own copy of the environment, with a penalty network between
 
 ```
 critic   a complete baseline agent: own environment, own epsilon-greedy actions, own replay buffer, ORIGINAL reward
-penalty  [ s, s', s - s', s' - s ] → Linear(256) → ReLU → Linear(256) → ReLU → Linear(1) → sigmoid = output in (0, 1)
-         penalty(s, s') = -1 * output: any value between 0 and -1
+penalty  [ s, s', s - s', s' - s ] → Linear(256) → ReLU → Linear(256) → ReLU → Linear(1) = score of the transition
+         inside each state: penalty(s, s'_a) = -1 * (score_a - smallest score) / (largest score - smallest score)
+         the action with the smallest score gets 0, the one with the largest gets -1, the others lie in between
 actor    the agent that is evaluated: the reward-shaped agent with penalty(s, s') in place of the fixed rule;
          own environment, actions and replay buffer, which stores r + penalty(s, s')
 ```
@@ -195,12 +196,31 @@ actor    the agent that is evaluated: the reward-shaped agent with penalty(s, s'
   - *The objective* is `sum over a of pi(a | s) * Q_critic(s, a)`, the critic's value of the actor's choice.
   - `s'_a` is the state that action `a` led to the last time one of the two agents took it in `s`, from a
     transition table of their transitions.
-- **No regularisation.** Nothing in this loss stops the network from giving every transition the same penalty: the
-  softmax does not change when all actions of a state get the same penalty, so the loss does not see their common
-  level. A cost per penalty and weight decay were tried on 2026-12-09 and taken out again before any GitHub run.
+- **Penalties are rescaled inside each state; there is no regularisation term.** The objective above does not see
+  the common level of the penalties (the softmax does not change when all actions of a state get the same
+  penalty), so by itself it can end with nothing penalised (the agent is the baseline) or with everything penalised
+  (a step cost, the baseline again). Three things must therefore hold: the penalties are not all 0, not all -1 and
+  not all the same. They hold by construction:
+  - The network gives every action of a state a score, and the scores of that state are rescaled:
+    `size = (score - smallest score) / (largest score - smallest score)`, `penalty = -1 * size`. The smallest and
+    largest are taken over the actions tried so far in that state.
+  - In every state the action with the smallest score has no penalty (never a step cost), the one with the largest
+    score has the full penalty (never "nothing penalised"), and so they are never all the same.
+  - There is no weight and no threshold. The network only decides the order of the actions of a state and how the
+    ones in between are spaced; the loss stays the critic's value alone.
+  - When the scores of a state are all equal, or only one of its actions has been tried, no action is penalised.
+  - The penalty of a step now depends on the other actions of its state, so `s'_a` of every action tried there is
+    looked up when the step is stored.
+  - It is strict: every state with two differently scored actions has one fully penalised action, also early on,
+    and also in a state where no action deserves it.
+  - Regularisation terms were tried in its place on 2026-12-09 / 10 and taken out before any GitHub run: on the
+    share of penalised actions, on the norm of the penalties, and on a small variance or standard deviation of the
+    penalties. In local runs on DoorKey each of them lost at least one of three runs (the agent stands still on a
+    free no-op while a step of its path is penalised, or all penalties still become alike).
 - **The input** is the two observation vectors and their difference both ways. The difference parts are all zeros
   exactly when the action changed nothing, which is what the manual rule tests for; the two observations let the
-  network rate a transition differently depending on where it happens. Every output starts at `sigmoid(-2) = 0.12`.
+  network rate a transition differently depending on where it happens. The output layer starts with zero weights:
+  all scores are equal at first, so no action is penalised until the network has learned to tell them apart.
 - Earlier forms of the penalty network's training are replaced by this one. Until 2026-12-09 it was a policy
   gradient weighted by the critic's advantage of the step the actor took: in every run the network ended with one
   value for all transitions (1.00 in most runs, a step cost; 0.00 in the others). That loss pushed the transition
@@ -246,7 +266,8 @@ curve. Workflow: **Run Atari Learned-Penalty Experiments** (game, state space, s
 some (Breakout uses `left` and `right`; `up`, `down` and `fire` do what `noop` does). No VQ-VAE is needed: the
 penalty network reads the stacked channels `[s, s', s - s', s' - s]` directly, with the Q-network's own layers
 (one 3×3 convolution with 16 filters, Linear(128), one output). The design is that of MiniGrid: a critic that is a baseline agent in
-its own copy of the game, a penalty between 0 and -1 per transition (a MinAtar point is worth +1), an actor on the
+its own copy of the game, a penalty between 0 and -1 per transition (a MinAtar point is worth +1; the scores are
+rescaled inside each state as on MiniGrid, and when every action leads to the same observation no action is penalised), an actor on the
 shaped reward with its own game and replay buffer; no penalty for the first 25% of training, then turns of 10,000
 steps until 75%, with the same training of the penalty network. `s'_a` of every action comes from a copy of the actor's game
 object (exact, since sticky actions are switched off; about 3 ms per step). The DQN settings are those of the
@@ -380,7 +401,7 @@ Each training run creates a timestamped folder under `results/`:
 results/MiniGrid-DoorKey-6x6-v0__ddqn_learned_penalty__1__1718300000/
 ├── config.json           # All hyperparameters used
 ├── episodes.csv          # Per-episode: original return, shaped return, length, goal reached, epsilon
-├── metrics.csv           # Per-interval: TD loss, Q-values, stuck rate, mean penalty; learned penalty: the network's output for stuck, moving and greedily chosen transitions, its loss, the critic's TD loss, Q-value and goal rate
+├── metrics.csv           # Per-interval: TD loss, Q-values, stuck rate, mean penalty; learned penalty: the penalty size for stuck, moving and greedily chosen transitions, its loss, the critic's TD loss, Q-value and goal rate
 ├── critic_net.pt         # Learned penalty only: the critic, a baseline agent trained beside the actor (q_net.pt is then the actor)
 ├── q_net.pt              # Saved Q-network weights
 ├── state_action_counts*.npy   # How often each action was taken in each cell, direction and task stage
@@ -390,10 +411,10 @@ results/MiniGrid-DoorKey-6x6-v0__ddqn_learned_penalty__1__1718300000/
 
 ### Learned-Penalty Plots
 Paths are relative to the run folder `plots/plots_learned_penalty_<env>_<grid>_<timestamp>/`.
-- `learned_penalty/learned_penalty_values.png` — the network's mean output (the penalty is -1 times it) for the agent's recent transitions that changed nothing, for its recent moving transitions and for those it chose greedily, over training; the dashed lines mark the end of the warm-up and the end of the turns. The greedy curve should stay low if the actor avoids what the network penalises.
+- `learned_penalty/learned_penalty_values.png` — the mean penalty size (0 to 1; the penalty is -1 times it) of the agent's recent transitions that changed nothing, for its recent moving transitions and for those it chose greedily, over training; the dashed lines mark the end of the warm-up and the end of the turns. The greedy curve should stay low if the actor avoids what the network penalises.
 - `learned_penalty/learned_penalty_loss.png` — the loss of the penalty network.
 - `learned_penalty/stuck_rate_by_agent.png`, `episode_length_by_agent.png` — the share of steps that changed nothing and the episode length of the three agents over training.
-- `learned_penalty/<env>_penalty_map_seed<k>[_stage].png` — the trained network on every action the agent tried in every state, drawn on the grid: one mark per action (arrow = forward, bar = forward blocked, triangle = turn, diamond = pickup, square = toggle), coloured by the network's output and outlined in black where the penalty is 1; one panel per facing direction, one figure per task stage (DoorKey: `initial`, `key_picked`, `door_opened`). This shows which transitions are penalised where.
+- `learned_penalty/<env>_penalty_map_seed<k>[_stage].png` — the trained network on every action the agent tried in every state, drawn on the grid: one mark per action (arrow = forward, bar = forward blocked, triangle = turn, diamond = pickup, square = toggle), coloured by the penalty size (rescaled inside each state, as in training); one panel per facing direction, one figure per task stage (DoorKey: `initial`, `key_picked`, `door_opened`). This shows which transitions are penalised where.
 - `visualizing_q_values_learned_penalty/q_values/...` — `max_a Q(s, a)` of the baseline and the learned-penalty agent for every free cell and facing direction, with the argmax action written in the cell.
 - `reward_comparison/<env>_test_seed<k>_q_values.png` — visited cells and actions of evaluation episodes.
 

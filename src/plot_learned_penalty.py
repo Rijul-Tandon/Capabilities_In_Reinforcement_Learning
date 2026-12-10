@@ -1,6 +1,6 @@
-"""What the penalty network learned: its output over training (the penalty is -1 times it) for the transitions that
+"""What the penalty network learned: the penalty size over training (0 to 1; the penalty is -1 times it) for the transitions that
 changed nothing, for the moving ones and for those the agent chose greedily, its loss, the stuck rate and episode
-length of all agents, and penalty maps: the trained network's output for every action the agent tried in every
+length of all agents, and penalty maps: the trained network's penalty size for every action the agent tried in every
 state, drawn on the grid (one panel per facing direction, one figure per task stage)."""
 
 import argparse
@@ -15,7 +15,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 
-from dqn_common import HIDDEN_SIZE, TransitionPenaltyNetwork, TransitionTable, action_names, make_env, transition_inputs
+from dqn_common import HIDDEN_SIZE, PENALTY, TransitionPenaltyNetwork, TransitionTable, action_names, make_env, penalties_of_all_actions
 
 # experiment name, legend label, colour (the same colours as plot_comparison.py)
 AGENTS = [
@@ -143,7 +143,7 @@ def plot_training_curves(env_id, runs_by_agent, learned_runs, learned_label, plo
     bin_edges = np.linspace(0, last_step + 1, num_bins + 1)     # + 1 so that the last logged step falls inside the last bin
 
     if learned_runs:
-        # The penalty network's output (0 to 1; the penalty of a transition is -1 times it), averaged over the agent's
+        # The penalty size (0 to 1; the penalty of a transition is -1 times it), averaged over the agent's
         # recent transitions that changed nothing, its recent moving ones and those made by a greedy choice
         fig, ax = plt.subplots(figsize=(7, 4))
         plot_curve_over_seeds(ax, learned_runs, "metrics", "penalty_stuck", bin_edges, "#d62728", "transitions that changed nothing")
@@ -152,7 +152,7 @@ def plot_training_curves(env_id, runs_by_agent, learned_runs, learned_label, plo
         draw_phase_lines(ax, learned_runs)
         ax.set_ylim(-0.02, 1.02)
         ax.legend(loc="best", fontsize=8)
-        style_axes(ax, "Training step", "output of the penalty network (penalty = -1 x output)", f"{learned_label}: the learned penalty\n{env_id}")
+        style_axes(ax, "Training step", "penalty size (0 = none, 1 = full penalty)", f"{learned_label}: the learned penalty\n{env_id}")
         fig.tight_layout()
         fig.savefig(plots_dir / "learned_penalty_values.png", dpi=150, bbox_inches="tight")
         plt.close(fig)
@@ -226,7 +226,7 @@ def read_grid_layout(env_id, seed, action_set):
 
 def rate_transitions(run_dir, num_actions, width, height, device):
     """The trained network on every (state, action) pair of the run's transition table:
-    {(x, y, direction, key picked, door opened, action): (output in (0, 1), the action left the state unchanged)}."""
+    {(x, y, direction, key picked, door opened, action): (penalty size in [0, 1], the action left the state unchanged)}."""
     table = TransitionTable.load(run_dir / "transition_table.npz", num_actions)
     observation_dim = next(iter(table.next_observation_of.values())).shape[0]
     penalty_net = TransitionPenaltyNetwork(observation_dim, HIDDEN_SIZE).to(device)
@@ -234,11 +234,21 @@ def rate_transitions(run_dir, num_actions, width, height, device):
     penalty_net.eval()
     ratings = {}
     with torch.no_grad():
-        for (observation_bytes, action), next_observation in table.next_observation_of.items():
+        # one state at a time: the penalty of an action depends on the scores of all actions tried in its state
+        states_done = set()
+        for observation_bytes, _ in table.next_observation_of:
+            if observation_bytes in states_done:
+                continue
+            states_done.add(observation_bytes)
             observation = np.frombuffer(observation_bytes, dtype=np.float32)
             x, y, direction, has_key, door_open = decode_state(observation, width, height)
-            rating = float(penalty_net(transition_inputs(torch.tensor(observation, device=device), torch.tensor(next_observation, device=device)).unsqueeze(0)).item())
-            ratings[(x, y, direction, has_key, door_open, action)] = (rating, bool(np.array_equal(observation, next_observation)))
+            next_observations_of_actions, known = table.next_observations(observation[None, :])     # (1, num_actions, observation_dim), (1, num_actions)
+            penalties = penalties_of_all_actions(penalty_net, torch.tensor(observation[None, :], device=device),
+                                                 torch.tensor(next_observations_of_actions, device=device), torch.tensor(known, device=device))   # (1, num_actions)
+            for action in np.flatnonzero(known[0]):
+                rating = float(penalties[0, action].item() / PENALTY)                               # penalty size, 0 to 1
+                unchanged = bool(np.array_equal(observation, next_observations_of_actions[0, action]))
+                ratings[(x, y, direction, has_key, door_open, int(action))] = (rating, unchanged)
     return ratings
 
 
@@ -275,7 +285,7 @@ MARK_SHAPES = {
 
 def plot_penalty_map(env_id, run_title, file_tag, ratings, agent_action_names, walls, marks, has_key, door_open, plots_dir, subtitle):
     """One figure for one task stage (has_key, door_open): a panel per facing direction of the agent, and in every cell
-    one mark per action the agent took from that state, coloured by the network's output (the penalty is -1 times it).
+    one mark per action the agent took from that state, coloured by the penalty size (the penalty is -1 times it).
     Nothing is averaged."""
     width, height = walls.shape
     colour_map = plt.get_cmap("Reds")
@@ -301,12 +311,12 @@ def plot_penalty_map(env_id, run_title, file_tag, ratings, agent_action_names, w
                         continue                # "drop" and "done" of the full action set have no mark
                     corners = [(x + along * facing_x - across * facing_y, y + along * facing_y + across * facing_x)
                                for along, across in MARK_SHAPES[mark]]
-                    # fill: the network's output (white = no penalty, dark red = the full penalty of -1)
+                    # fill: the penalty size (white = no penalty, dark red = the full penalty of -1)
                     ax.add_patch(plt.Polygon(corners, facecolor=colour_map(rating), edgecolor="#777777", linewidth=0.6, zorder=3))
 
     fig.subplots_adjust(left=0.02, right=0.90, bottom=0.06, top=0.90, wspace=0.04, hspace=0.10)      # bottom: room for the two legend lines
     colour_bar = fig.colorbar(plt.cm.ScalarMappable(cmap=colour_map, norm=plt.Normalize(0, 1)), cax=fig.add_axes([0.92, 0.25, 0.018, 0.45]))
-    colour_bar.set_label("output of the penalty network  (penalty in the reward = -1 x output)", fontsize=9)
+    colour_bar.set_label("penalty size  (penalty in the reward = -1 x size; rescaled inside each state)", fontsize=9)
     colour_bar.set_ticks([0, 0.5, 1])
     fig.suptitle(f"{env_id}\nlearned penalty of each action, {run_title}\n{subtitle}", fontsize=11, fontweight="bold")
     fig.text(0.46, 0.012, "arrow = forward   bar = forward, blocked   triangle = turn to that side   diamond = pickup   square = toggle\n"
@@ -334,7 +344,7 @@ def plot_penalty_maps(env_id, learned_runs, learned_label, plots_dir):
         ratings = rate_transitions(run["run_dir"], num_actions, width, height, device)
         stuck_outputs = [rating for rating, unchanged in ratings.values() if unchanged]
         moving_outputs = [rating for rating, unchanged in ratings.values() if not unchanged]
-        subtitle = (f"{learned_label}, seed {seed}: mean output {np.mean(stuck_outputs):.2f} for the {len(stuck_outputs)} pairs that changed nothing, "
+        subtitle = (f"{learned_label}, seed {seed}: mean penalty size {np.mean(stuck_outputs):.2f} for the {len(stuck_outputs)} pairs that changed nothing, "
                     f"{np.mean(moving_outputs):.2f} for the {len(moving_outputs)} moving ones")
         # DoorKey has three task stages and the transitions of each are separate: one map per stage.
         # (file suffix, text for the title, key picked, door opened)

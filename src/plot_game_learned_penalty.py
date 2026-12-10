@@ -149,7 +149,7 @@ def main():
                         "Episodic return", plots_dir / "episodic_return.png")
     plot_episode_curves(runs_by_agent, "episodic_length", f"{game}: episode length (moving average over {RETURN_WINDOW} episodes)",
                         "Steps per episode", plots_dir / "episode_length.png")
-    # Atari: the output is rounded at 0.5 to a penalty of 0 or 1, hence the line; MinAtar: the penalty is -1 times the output
+    # Atari: the output is rounded at 0.5 to a penalty of 0 or 1, hence the line; MinAtar: the columns hold the penalty size after the rescaling inside each state
     plot_penalty_curves(runs_by_agent, PENALTY_OUTPUT_COLUMNS, "Penalty network output", "Output (0 to 1)",
                         plots_dir / "learned_penalty_values.png", half_line=args.env_id.startswith("ALE/"))
     plot_penalty_curves(runs_by_agent, PENALTY_SHARE_COLUMNS, "Penalty shares at greedy choices", "Share",

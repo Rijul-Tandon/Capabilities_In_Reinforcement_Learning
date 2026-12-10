@@ -1,7 +1,8 @@
 """MinAtar Double DQN with the learned penalty of the MiniGrid agents: a critic (a baseline agent in its own game,
 original reward) runs beside an actor, a penalty network gives every transition a penalty between 0 and -1, and the
 actor learns the reward plus that penalty.  After a warm-up without penalty the penalty network (which maximises the
-critic's value of the actions the actor takes) and the actor train in turns.
+critic's value of the actions the actor takes, its scores rescaled inside each state so that one action is always free and one fully
+penalised) and the actor train in turns.
 --agent ddqn_baseline is the same Double DQN alone."""
 
 import argparse
@@ -46,8 +47,11 @@ MAX_EPISODE_STEPS = 10_000          # an episode is cut here (MinAtar games have
 # side by side, each in its own copy of the game, and a penalty network sits between them:
 #   critic   a complete baseline agent: its own game, its own epsilon-greedy actions, its own replay buffer, the
 #            ORIGINAL reward.  It never sees a penalty or a transition of the actor, and trains at every step.
-#   penalty  a network that reads a transition as the stacked channels [s, s', s - s', s' - s] and gives a number in
-#            (0, 1); penalty(s, s') = PENALTY * that number, any value between 0 and -1: the network decides the size
+#   penalty  a network that reads a transition as the stacked channels [s, s', s - s', s' - s] and gives it a score
+#            (any real number).  The scores of the actions of ONE state are rescaled to penalties: the action with
+#            the smallest score gets penalty 0, the one with the largest score gets PENALTY, the others lie in
+#            between (penalties_of_all_actions).  So in every state the penalties are never all 0, never all PENALTY
+#            and never all the same, by construction; the network only decides the order of the actions.
 #   actor    the agent that is evaluated: a Double DQN agent on the shaped reward.  Its own game, actions and replay
 #            buffer; the buffer stores the shaped reward r + penalty(s, s').  Its TD target bootstraps from its own
 #            target network, never from the critic, and no weights are ever copied from the critic.  Whenever its
@@ -64,7 +68,6 @@ PENALTY = -1.0                      # the reward added to a fully penalised tran
 PENALTY_START_FRACTION = 0.25
 PENALTY_END_FRACTION = 0.75
 PENALTY_TURN_STEPS = 10_000         # 10,000 gradient steps per turn (TRAIN_FREQUENCY 1)
-PENALTY_INITIAL_LOGIT = -2.0        # logit of every transition before training: sigmoid(-2) = 0.12, so every penalty starts at -0.12
 PENALTY_LR = 1e-3                   # Adam learning rate of the penalty network
 
 MAX_GRADIENT_NORM = 10.0            # gradients are clipped to this norm before every optimizer step
@@ -141,7 +144,7 @@ def transition_inputs(observations, next_observations):
 
 
 class TransitionPenaltyNetwork(nn.Module):
-    """Rates a transition from [s, s', s - s', s' - s] (transition_inputs): (batch, 4 * channels, 10, 10) -> (batch,) in (0, 1)."""
+    """Gives a transition [s, s', s - s', s' - s] (transition_inputs) a score: (batch, 4 * channels, 10, 10) -> (batch,), any real number."""
 
     def __init__(self, num_channels):
         super().__init__()
@@ -152,29 +155,30 @@ class TransitionPenaltyNetwork(nn.Module):
             nn.Linear(16 * 8 * 8, 128), nn.ReLU(),
             nn.Linear(128, 1),
         )
-        # Output layer: zero weights and the bias PENALTY_INITIAL_LOGIT, so every transition starts at the same small
-        # output, sigmoid(-2) = 0.12, whatever its input
+        # Output layer: zero weights, so every transition starts with the same score.  With equal scores no action
+        # of a state is penalised: the network starts from "no penalty anywhere".
         nn.init.zeros_(self.network[-1].weight)
-        nn.init.constant_(self.network[-1].bias, PENALTY_INITIAL_LOGIT)
 
     def forward(self, transition_stacks):
-        return torch.sigmoid(self.network(transition_stacks.float()).squeeze(1))     # (batch, 1) -> (batch,)
-
-
-def penalties_of_transitions(penalty_net, observations, next_observations):
-    """penalty(s, s') of the transitions s -> s' of a batch: two (batch, channels, 10, 10) uint8 tensors -> (batch,)
-    values in (-1, 0), the reward the penalty network adds to each transition.  Carries the network's gradient."""
-    return PENALTY * penalty_net(transition_inputs(observations, next_observations))
+        return self.network(transition_stacks.float()).squeeze(1)     # (batch, 1) -> (batch,): the score
 
 
 def penalties_of_all_actions(penalty_net, observations, next_observations):
-    """penalty(s, s'_a) of every action a of every observation of the batch, (batch, num_actions) values in (-1, 0).
-    observations: (batch, channels, 10, 10); next_observations: (batch, num_actions, channels, 10, 10), both uint8 tensors."""
+    """penalty(s, s'_a) of every action a of every observation of the batch: (batch, num_actions) values in [-1, 0].
+    Inside each state the action with the smallest score gets 0 and the one with the largest score gets PENALTY.
+    observations: (batch, channels, 10, 10); next_observations: (batch, num_actions, channels, 10, 10), both uint8 tensors.
+    Carries the gradient of the penalty network."""
     batch_size, num_actions = next_observations.shape[:2]
     observations = observations.unsqueeze(1).expand(-1, num_actions, -1, -1, -1)                   # (batch, num_actions, channels, 10, 10): s, repeated per action
     # the network takes one (channels, 10, 10) stack per row, hence the flatten to (batch * num_actions, ...) and back
-    penalties = penalties_of_transitions(penalty_net, observations.flatten(0, 1), next_observations.flatten(0, 1))
-    return penalties.reshape(batch_size, num_actions)
+    scores = penalty_net(transition_inputs(observations.flatten(0, 1), next_observations.flatten(0, 1))).reshape(batch_size, num_actions)
+    smallest_score = scores.min(dim=1, keepdim=True).values                                         # (batch, 1)
+    largest_score = scores.max(dim=1, keepdim=True).values                                          # (batch, 1)
+    # Rescaled inside the state: 0 for the action with the smallest score, 1 for the one with the largest, in between
+    # for the others.  So the penalties of a state are never all 0, never all 1 and never all the same.
+    # 1e-6: if the scores of a state are all equal (every action leads to the same s') this is 0 / 1e-6 = 0: no penalty.
+    penalty_sizes = (scores - smallest_score) / (largest_score - smallest_score + 1e-6)             # (batch, num_actions), in [0, 1]
+    return PENALTY * penalty_sizes
 
 
 # ============================================================================
@@ -277,7 +281,7 @@ def train(args):
         train_frequency=TRAIN_FREQUENCY, target_network_frequency=TARGET_NETWORK_FREQUENCY,
         exploration_fraction=EXPLORATION_FRACTION, end_epsilon=END_EPSILON, exploration_power=EXPLORATION_POWER, max_episode_steps=MAX_EPISODE_STEPS,
         penalty=PENALTY, penalty_start_fraction=PENALTY_START_FRACTION, penalty_end_fraction=PENALTY_END_FRACTION,
-        penalty_turn_steps=PENALTY_TURN_STEPS, penalty_initial_logit=PENALTY_INITIAL_LOGIT, penalty_lr=PENALTY_LR,
+        penalty_turn_steps=PENALTY_TURN_STEPS, penalty_lr=PENALTY_LR,
     )
     with open(run_dir / "config.json", "w", encoding="utf-8") as config_file:
         json.dump(config, config_file, indent=2)
@@ -333,15 +337,15 @@ def train(args):
         penalty_end_step = PENALTY_END_FRACTION * args.total_timesteps          # the turns end here; the actor trains on
         previous_phase = "warm-up"                      # phase of the previous step (see the loop)
         print(f"[{args.exp_name}] learned penalty: no penalty until step {penalty_start_step:.0f}, then turns of "
-              f"{PENALTY_TURN_STEPS} steps until step {penalty_end_step:.0f}; penalty(s, s') = {PENALTY} * output")
+              f"{PENALTY_TURN_STEPS} steps until step {penalty_end_step:.0f}; in each state the smallest score gets penalty 0, the largest {PENALTY}")
         last_penalty_loss = float("nan")                # loss of the last policy-gradient step, for metrics.csv
         last_critic_td_loss = float("nan")              # TD loss and mean Q(s, a) of the critic's last step
         last_critic_mean_q = 0.0
-        recent_rating_no_change = deque(maxlen=1000)    # the network's output (0 to 1) for the transitions the agent made that changed nothing
-        recent_rating_taken = deque(maxlen=1000)        # its output for all the transitions the agent made
-        recent_rating_greedy = deque(maxlen=1000)       # its output for the transitions made by a greedy choice
-        recent_rating_noop_like = deque(maxlen=1000)    # its output for the actions whose outcome equals that of NOOP (true no-ops in that state)
-        recent_rating_distinct = deque(maxlen=1000)     # its output for the actions whose outcome differs from NOOP's
+        recent_rating_no_change = deque(maxlen=1000)    # the penalty size (0 to 1) of the transitions the agent made that changed nothing
+        recent_rating_taken = deque(maxlen=1000)        # of all the transitions the agent made
+        recent_rating_greedy = deque(maxlen=1000)       # of the transitions made by a greedy choice
+        recent_rating_noop_like = deque(maxlen=1000)    # of the actions whose outcome equals that of NOOP (true no-ops in that state)
+        recent_rating_distinct = deque(maxlen=1000)     # of the actions whose outcome differs from NOOP's
         recent_noop_like_share = deque(maxlen=1000)     # share of the actions whose outcome equals NOOP's, per greedy choice
 
     # ---- counters ----
@@ -395,7 +399,7 @@ def train(args):
                 # every agent takes argmax_a Q(s, a); the actor's Q-values already contain the learned penalties
                 action = int(torch.argmax(q_values, dim=1).item())
                 if learned_penalty:
-                    # diagnostics: the penalty network's output (0 to 1) for the outcome s'_a of every action of this state
+                    # diagnostics: the penalty size (0 to 1) of every action of this state
                     ratings = penalties_of_all_actions(penalty_net, observation_tensor, torch.as_tensor(all_next_observations, device=device).unsqueeze(0)) / PENALTY   # (1, num_actions)
                     # which actions lead to the same observation as NOOP (action 0): the true no-ops of this state
                     noop_like = (all_next_observations == all_next_observations[0]).reshape(num_actions, -1).all(axis=1)
@@ -415,13 +419,15 @@ def train(args):
         penalty = 0.0
         if learned_penalty:
             with torch.no_grad():
-                observation_tensor = torch.as_tensor(observation, device=device).unsqueeze(0)
-                next_observation_tensor = torch.as_tensor(next_observation, device=device).unsqueeze(0)
+                observation_tensor = torch.as_tensor(observation, device=device).unsqueeze(0)                    # (1, channels, 10, 10)
+                # the penalty of a step depends on the scores of ALL actions of its state, hence s'_a of every action
+                all_next_tensor = torch.as_tensor(all_next_observations, device=device).unsqueeze(0)             # (1, num_actions, channels, 10, 10)
                 # The penalty of this transition, stored with it: that of the snapshot taken when the actor's turn
                 # started (it stays the same through the penalty turn that follows); none in the warm-up
                 if phase != "warm-up":
-                    penalty = float(penalties_of_transitions(penalty_target_net, observation_tensor, next_observation_tensor).item())
-                rating = float(penalty_net(transition_inputs(observation_tensor, next_observation_tensor)).item())      # output in (0, 1)
+                    penalty = float(penalties_of_all_actions(penalty_target_net, observation_tensor, all_next_tensor)[0, action].item())
+                # the penalty size (0 to 1) the network in training gives this transition, for the metrics
+                rating = float(penalties_of_all_actions(penalty_net, observation_tensor, all_next_tensor)[0, action].item() / PENALTY)
             recent_rating_taken.append(rating)
             if action_is_greedy:
                 recent_rating_greedy.append(rating)
@@ -501,7 +507,9 @@ def train(args):
                         critic_q_values = critic_target_net(batch_observations)                                # (batch, num_actions): Q_critic(s, a)
                         actor_q_values = q_net(batch_observations)                                             # (batch, num_actions): the frozen actor
                         old_penalties = penalties_of_all_actions(penalty_target_net, batch_observations, batch_all_next_observations)   # (batch, num_actions): what the frozen actor learned
-                    new_penalties = penalties_of_all_actions(penalty_net, batch_observations, batch_all_next_observations)   # (batch, num_actions): being trained, with gradient
+                    # being trained, with gradient; in every state the smallest is 0 and the largest is PENALTY, so they cannot
+                    # all become 0, all PENALTY or all the same
+                    new_penalties = penalties_of_all_actions(penalty_net, batch_observations, batch_all_next_observations)   # (batch, num_actions)
                     # The actor's Q-values under the NEW penalties.  The actor was trained on rewards that held the old
                     # penalty, so its Q(s, a) already contains old penalty(s, s'_a) for the first step: that one is
                     # taken out and the new one put in, otherwise the penalty of the step would be counted twice.
@@ -530,13 +538,13 @@ def train(args):
         if global_step % LOG_INTERVAL == 0:
             metric_row = {"global_step": global_step, "epsilon": epsilon, "td_loss": last_td_loss, "q_value": last_mean_q, "max_q": last_max_q}
             if learned_penalty:
-                # the penalty network's mean output (0 to 1; the penalty is PENALTY times it) for recent transitions of
+                # the mean penalty size (0 to 1; the penalty is PENALTY times it) the network gives recent transitions of
                 # each kind; "" leaves the CSV cell empty while nothing of that kind has been seen
                 metric_row["penalty_no_change"] = float(np.mean(recent_rating_no_change)) if recent_rating_no_change else ""   # transitions made that changed nothing
                 metric_row["penalty_taken"] = float(np.mean(recent_rating_taken)) if recent_rating_taken else ""            # all transitions made
                 metric_row["penalty_greedy"] = float(np.mean(recent_rating_greedy)) if recent_rating_greedy else ""         # transitions made by a greedy choice
-                metric_row["penalty_noop_like"] = float(np.mean(recent_rating_noop_like)) if recent_rating_noop_like else ""   # mean output for the actions with NOOP's outcome
-                metric_row["penalty_distinct"] = float(np.mean(recent_rating_distinct)) if recent_rating_distinct else ""      # mean output for the other actions
+                metric_row["penalty_noop_like"] = float(np.mean(recent_rating_noop_like)) if recent_rating_noop_like else ""   # mean penalty size of the actions with NOOP's outcome
+                metric_row["penalty_distinct"] = float(np.mean(recent_rating_distinct)) if recent_rating_distinct else ""      # mean penalty size of the other actions
                 metric_row["noop_like_share"] = float(np.mean(recent_noop_like_share)) if recent_noop_like_share else ""       # share of actions with NOOP's outcome
                 metric_row["penalty_loss"] = last_penalty_loss         # nan until the first step of the penalty network
                 metric_row["critic_td_loss"] = last_critic_td_loss
