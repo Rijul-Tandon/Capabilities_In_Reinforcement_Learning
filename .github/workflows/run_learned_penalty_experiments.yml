@@ -36,6 +36,14 @@ on:
         description: 'Max steps per episode (-1 = env default)'
         required: false
         default: '-1'
+      action_set:
+        description: 'Actions of the agent: task = only those the task needs, full = all 7 MiniGrid actions'
+        required: false
+        default: 'task'
+        type: choice
+        options:
+          - task
+          - full
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -97,6 +105,7 @@ jobs:
             --env-id $ENV_ID \
             --seed ${{ matrix.seed }} \
             --max-steps $MAX_STEPS \
+            --action-set "${{ github.event.inputs.action_set || 'task' }}" \
             --fixed-layout
 
       - name: Upload Run Results
@@ -144,6 +153,8 @@ jobs:
         run: |
           TIMESTAMP=$(date +'%Y%m%d_%H%M%S')
           GRID_SIZE="${{ github.event.inputs.grid_size || '6x6' }}"
+          # the scripts that rebuild the agents' Q-networks must know how many actions the agents had
+          ACTION_SET="${{ github.event.inputs.action_set || 'task' }}"
           for env in "MiniGrid-Empty-Random-${GRID_SIZE}-v0" "MiniGrid-DoorKey-${GRID_SIZE}-v0"; do
             PLOTS_DIR="plots/plots_learned_penalty_${env}_${GRID_SIZE}_${TIMESTAMP}"
             mkdir -p "$PLOTS_DIR"
@@ -152,17 +163,17 @@ jobs:
             python src/plot_comparison.py --env-id $env --plots-dir "${PLOTS_DIR}/reward_comparison"
             # Q-values of the agents, once per shaped agent (the script writes fixed file names, hence one folder each)
             python src/plot_q_values.py --env-id $env --plots-dir "${PLOTS_DIR}/visualizing_q_values_manual_penalty" \
-              --compare ddqn_baseline ddqn_reward_shaping --label-a "Baseline DDQN" --label-b "RS-DDQN"
+              --compare ddqn_baseline ddqn_reward_shaping --label-a "Baseline DDQN" --label-b "RS-DDQN" --action-set "$ACTION_SET"
             python src/plot_q_values.py --env-id $env --plots-dir "${PLOTS_DIR}/visualizing_q_values_learned_penalty" \
-              --compare ddqn_baseline ddqn_learned_penalty --label-a "Baseline DDQN" --label-b "LP-DDQN (learned penalty)"
+              --compare ddqn_baseline ddqn_learned_penalty --label-a "Baseline DDQN" --label-b "LP-DDQN (learned penalty)" --action-set "$ACTION_SET"
             # Navigation heat maps of evaluation episodes (one column per agent) and the irrelevant-action report of the training runs
-            python src/plot_state_action_freq.py --env-id $env --plots-dir "${PLOTS_DIR}/reward_comparison"
-            python src/plot_training_action_freq.py --env-id $env --plots-dir "${PLOTS_DIR}/action_freq"
+            python src/plot_state_action_freq.py --env-id $env --plots-dir "${PLOTS_DIR}/reward_comparison" --action-set "$ACTION_SET"
+            python src/plot_training_action_freq.py --env-id $env --plots-dir "${PLOTS_DIR}/action_freq" --action-set "$ACTION_SET"
             # The learned penalty over training: its value for the transitions that change nothing, the moving ones and
             # those chosen greedily, its loss, the penalty maps on the grid; stuck rate and episode length of all agents
             python src/plot_learned_penalty.py --env-id $env --plots-dir "${PLOTS_DIR}/learned_penalty"
-            # One snapshot from the middle of training, lowest seed: the penalty network's raw scores for all actions
-            # in consecutive steps of one episode, and the penalties after the rescaling inside each state
+            # One snapshot from the middle of training, lowest seed: states of one episode drawn on the grid, each
+            # with the penalty of every action in it
             python src/plot_penalty_snapshot.py --env-id $env --plots-dir "${PLOTS_DIR}/learned_penalty"
           done
 

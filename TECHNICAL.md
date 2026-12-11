@@ -95,8 +95,30 @@ The main experiments use two [MiniGrid](https://minigrid.farama.org/) grid world
 | `MiniGrid-Empty-Random-{6x6, 8x8, 10x10}-v0` | An empty room. Reach the goal in the bottom-right corner; the agent starts at a random cell. | left, right, forward |
 | `MiniGrid-DoorKey-{6x6, 8x8, 10x10}-v0` | A wall with a locked door splits the room. Pick up the key, open the door, reach the goal. | left, right, forward, pickup, toggle |
 
-MiniGrid ships only some of these sizes. `dqn_common.py` registers the missing ones
-(`Empty-Random-8x8`, `Empty-Random-10x10`, `DoorKey-10x10`) with gymnasium when it is imported.
+MiniGrid ships only some of these sizes. `make_env` registers a missing one with gymnasium before it builds the
+environment (`register_env`); the size is read from the id.
+
+**Environments of a chosen size** (`run_large_minigrid_experiments.yml`). The same function builds DoorKey on any
+grid and the four MiniGrid tasks of the *No Prior Mask* paper (Zhong et al., 2024), which are BabyAI levels:
+
+| Environment id | Built from | Task | Whole grid | Actions the task needs |
+|---|---|---|---|---|
+| `MiniGrid-DoorKey-NxN-v0` | `DoorKeyEnv(size=N)` | as DoorKey above | N × N | left, right, forward, pickup, toggle |
+| `BabyAI-PutNextLocal-SN-v0` | `PutNextLocal(room_size=N, num_objs=8)` | one room, 8 objects: put a named object next to another | N × N | left, right, forward, pickup, drop |
+| `BabyAI-UnlockPickup-SN-v0` | `UnlockPickupOfSize(room_size=N)` | two rooms: take the key, unlock the door, pick up the box behind it | (2N − 1) × N | left, right, forward, pickup, drop, toggle |
+| `BabyAI-Maze4Rooms-SN-v0` | `GoTo(num_rows=2, num_cols=2, num_dists=1)` | 2 × 2 rooms, closed doors: go to the one object | (2N − 1)² | left, right, forward, toggle |
+| `BabyAI-Maze9Rooms-SN-v0` | `GoTo(num_rows=3, num_cols=3, num_dists=1)` | 3 × 3 rooms, closed doors: go to the one object | (3N − 2)² | left, right, forward, toggle |
+
+- N is the side of ONE room in the BabyAI tasks (rooms side by side share a wall, hence 2N − 1 and 3N − 2).
+  `grid_side_length` turns the id into the side of the whole grid, which chooses the settings of
+  [section 6](#6-the-q-network-and-the-training-loop).
+- `UnlockPickupOfSize` is a three-line subclass in `dqn_common.py`: BabyAI's `UnlockPickup` fixes the room size at 6.
+  The key has to be dropped before the box can be picked up (the agent carries one object), hence `drop`.
+- A BabyAI task is given as a sentence ("go to the yellow key"), which the wrappers drop. With `--fixed-layout` the
+  objects and the sentence are the same in every episode, so the task is still well defined; without it the agent
+  could not know which object is meant.
+- The reward is that of every environment here: +1 on the step that completes the task, −0.01 otherwise.
+- BabyAI sets short episode limits (72 steps for UnlockPickup-S6, 324 for Maze9Rooms-S6); `--max-steps` replaces them.
 
 **Grid size.** The size counts the outer wall ring, so a 6×6 grid has a 4×4 interior. Coordinates $(x, y)$ start at
 the top-left corner; $x$ grows to the right and $y$ grows downwards.
@@ -142,7 +164,9 @@ MiniGrid has seven actions. `MiniGridActionSubsetWrapper` gives the agent only t
 | 5 | `toggle` | open or close the door in front | – | 4 |
 | 6 | `done` | unused | – | – |
 
-The Q-network has one output per agent action: 3 in Empty, 5 in DoorKey. `--action-set full` gives all seven.
+The Q-network has one output per agent action: 3 in Empty, 5 in DoorKey (the subsets of the other tasks are in the
+table of [section 3](#3-environments)). `--action-set full` gives all seven in any environment; it is the
+`action_set` input of `run_learned_penalty_experiments.yml` and `run_large_minigrid_experiments.yml`.
 
 The agent's **direction** is a number 0–3: 0 = East (right), 1 = South (down), 2 = West (left), 3 = North (up).
 `left` lowers it by one and `right` raises it by one, modulo 4.
@@ -268,6 +292,11 @@ reward-shaped agent on DoorKey 6x6 (seed 1), 8x8 (seeds 1 and 2) and 10x10 (seed
 | 6×6 | 200,000 | the first 50% | 0.01 |
 | 8×8 | 500,000 | the first 50% | 0.01 |
 | 10×10 | 1,000,000 | the first 80% | 0.1 |
+| more than 10 cells along a side | 2,000,000 | the first 80% | 0.1 |
+
+The row is chosen by the side of the whole grid (`grid_side_length`): up to 6, 7 to 8, 9 to 10, more. An id without a
+size is handled as 6×6. 2,000,000 steps is the length the *No Prior Mask* paper trains its MiniGrid tasks for; it is
+not a number that grows with the grid, because the time of a run does (below).
 
 **Shape of the decay.** With $p$ the share of the decay steps elapsed (capped at 1),
 
@@ -699,6 +728,7 @@ Training length and exploration follow from the grid size inside `dqn_common.py`
 |---|---|---|
 | `run_experiments.yml` | Double DQN baseline, reward shaping | `plots/plots_<env>_<grid>_<timestamp>/` |
 | `run_learned_penalty_experiments.yml` | Double DQN baseline, reward shaping, learned penalty | `plots/plots_learned_penalty_<env>_<grid>_<timestamp>/` |
+| `run_large_minigrid_experiments.yml` | the same three agents on one environment of a chosen size | `plots/plots_large_<env>_<action set>_actions_<timestamp>/` |
 | `run_q_value_visualization.yml` | Double DQN baseline, reward shaping | `plots/visualizing_q_values_<grid>_<timestamp>/<env>/` |
 
 **Plot folders:**
@@ -708,7 +738,7 @@ Training length and exploration follow from the grid size inside `dqn_common.py`
 | `reward_comparison/` | `plot_comparison.py`, `plot_state_action_freq.py` | original return, shaped return and goal rate over training, per seed and as the mean over seeds; evaluation heat maps of visited cells and preferred actions |
 | `visualizing_q_values*/` | `plot_q_values.py` | $\max_a Q(s, a)$ of two agents for every cell, facing direction and task stage, with the argmax action written in the cell |
 | `action_freq/` | `plot_training_action_freq.py` | JSON report of the useless actions taken during training |
-| `learned_penalty/` | `plot_learned_penalty.py`, `plot_penalty_snapshot.py` | the learned penalty over training: the penalty size (0 to 1; the penalty is $-1$ times it) for the transitions that change nothing, for the moving ones and for those chosen greedily, with the end of the warm-up and of the turns marked (`learned_penalty_values.png`), its loss (`learned_penalty_loss.png`); the penalty maps, one per seed and task stage (`<env>_penalty_map_seed<k>[_stage].png`): every action the agent tried in every state, coloured by the network's output, one panel per facing direction; the stuck rate and episode length of all agents (`stuck_rate_by_agent.png`, `episode_length_by_agent.png`); one snapshot from the middle of training for the lowest seed (`<env>_penalty_snapshot_seed<k>.png`): the raw scores of all actions in up to 30 consecutive steps of one episode of the actor, and the penalty sizes after the rescaling |
+| `learned_penalty/` | `plot_learned_penalty.py`, `plot_penalty_snapshot.py` | the learned penalty over training: the penalty size (0 to 1; the penalty is $-1$ times it) for the transitions that change nothing, for the moving ones and for those chosen greedily, with the end of the warm-up and of the turns marked (`learned_penalty_values.png`), its loss (`learned_penalty_loss.png`); the penalty maps, one per seed and task stage (`<env>_penalty_map_seed<k>[_stage].png`): every action the agent tried in every state, coloured by the network's output, one panel per facing direction; the stuck rate and episode length of all agents (`stuck_rate_by_agent.png`, `episode_length_by_agent.png`); one snapshot from the middle of training for the lowest seed (`<env>_penalty_snapshot_seed<k>.png`): up to 8 different states of the first episode the actor starts in the second half of training, each drawn as a picture of the grid (MinAtar: the observation, one colour per object) with one bar per action under it: the penalty size after the rescaling inside the state, with the raw score of the penalty network written beside it. The action the actor took is marked in blue (`(random)` in the title when it was not the greedy one); `not tried yet` is an action whose next state was not known yet |
 | run folder root | `statistical_analysis.py` (`run_experiments.yml` only) | paired Wilcoxon signed-rank test, reward shaping against the baseline |
 
 **`run_atari_learned_penalty.yml`** runs [section 9.2](#92-the-learned-penalty-on-atari) on one game, with its own
@@ -727,6 +757,32 @@ One job per (agent, seed), each limited to the 6 hours of a GitHub job; the plot
 length of every agent, the penalty network's outputs, shares and loss, all as the mean over seeds, and the return
 of every seed on its own in `episodic_return_per_seed.png`). The default
 step count is what fits a CPU runner with the slow `raw` agent; a 10M-step run belongs on the cluster.
+
+**`run_large_minigrid_experiments.yml`** runs the three Double DQN agents on one environment of a chosen size
+([section 3](#3-environments)). Inputs: `environment` (DoorKey, PutNextLocal, UnlockPickup, Maze4Rooms, Maze9Rooms),
+`size` (N of the id: the whole grid for DoorKey, one room for the others), `action_set` (`task` or `full`),
+`num_seeds`, `total_timesteps` (empty: 2,000,000 for every grid with more than 10 cells along a side) and
+`max_steps`. Plots: the learning curves (`plot_comparison.py`), the learned penalty over training and the penalty
+maps (`plot_learned_penalty.py`; in the BabyAI tasks a map shows several states in one cell, because states there
+differ in more than position, direction, key and door) and the snapshot (`plot_penalty_snapshot.py`).
+
+*Cost.* The observation is the whole grid (3 numbers per cell), so every network input, replay-buffer row and entry of
+the transition table grows with the number of cells. The learned-penalty agent is the slow one: two agents, and in the
+penalty network's turns a forward and backward pass over `[s, s', s − s', s' − s]` of every action of 128 states.
+Measured locally, one CPU thread, DoorKey:
+
+| Grid | Baseline | Learned penalty, outside penalty turns | Learned penalty, in penalty turns | Learned penalty, 2,000,000 steps |
+|---|---|---|---|---|
+| 20×20 | 6 ms per step | 14 ms | 40 to 70 ms | about 12 hours |
+| 30×30 | not measured | 20 ms | 72 ms | about 18 hours |
+| 50×50 | not measured | 100 ms | 223 ms | about 73 hours |
+| 100×100 | does not start locally | does not start locally | – | – |
+
+A GitHub job ends after 6 hours. The workflow therefore stops the training step after 5 h 40 min and still uploads the
+run folder: `episodes.csv` and `metrics.csv` are complete up to that step and `penalty_snapshot.npz` is written at
+half of training, while the networks and the transition table are only saved at the end, so a stopped run has curves
+and (if it got that far) the snapshot but no penalty map. On 100×100 one replay-buffer array is 3.4 GB; the
+learned-penalty agent has four of them and a transition table on top, more than the 16 GB of a GitHub runner.
 
 **`run_minatar_learned_penalty.yml`** runs [section 9.3](#93-the-learned-penalty-on-minatar) on one game
 (`requirements_minatar.txt`): inputs `game` (breakout, freeway, asterix, seaquest, space_invaders), `num_seeds`
@@ -753,7 +809,7 @@ Each training run writes a folder `results/<env_id>__<agent>__<seed>__<timestamp
 | `critic_net.pt` | learned penalty only: the critic, a baseline agent trained beside the actor on the original reward |
 | `state_action_counts*.npy` | how often each action was taken in each (cell, direction, stage): whole training, last half, last quarter |
 | `penalty_net.pt` | learned penalty only: the trained penalty network |
-| `penalty_snapshot.npz` | learned penalty only: for up to 30 steps of the first episode the actor starts in the second half of training, the scores of all actions (`raw_scores`), the penalty sizes after the rescaling (`penalty_sizes`), which actions had a known $s'_a$ (`known`), the action taken (`actions`) and whether it was the greedy one (`greedy`); from the network whose penalties the actor's reward carries at that step |
+| `penalty_snapshot.npz` | learned penalty only, written as soon as it is complete: for up to 30 steps of the first episode the actor starts in the second half of training, a picture of the state (`frames`; MinAtar: `observations` and `channel_names`), the scores of all actions (`raw_scores`), the penalty sizes after the rescaling (`penalty_sizes`), which actions had a known $s'_a$ (`known`), the action taken (`actions`) and whether it was the greedy one (`greedy`); from the network whose penalties the actor's reward carries at that step |
 | `transition_table.npz` | learned penalty only: the transition table, what every action did in every state the agent visited (the observations of $s$ and $s'$ of every (state, action) pair taken) |
 
 An Atari run of `dqn_atari_learned_penalty.py` writes `config.json`, `episodes.csv` (step, return, length, epsilon),

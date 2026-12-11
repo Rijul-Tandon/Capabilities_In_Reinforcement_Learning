@@ -1,0 +1,202 @@
+name: Run Large MiniGrid Experiments (DoorKey NxN, PutNextLocal, UnlockPickup, Maze 4 / 9 Rooms)
+
+# The three Double DQN agents of run_learned_penalty_experiments.yml (ddqn_baseline, ddqn_reward_shaping,
+# ddqn_learned_penalty) on ONE environment of a chosen size, on the same seeds, plotted together:
+#   DoorKey        MiniGrid-DoorKey-NxN-v0      the whole grid is N x N cells (20, 30, ..., 100)
+#   PutNextLocal   BabyAI-PutNextLocal-SN-v0    one room of N x N cells with 8 objects: put one object next to another
+#   UnlockPickup   BabyAI-UnlockPickup-SN-v0    two rooms of N x N cells: unlock the door, pick up the box behind it
+#   Maze4Rooms     BabyAI-Maze4Rooms-SN-v0      2 x 2 rooms of N x N cells, closed doors: go to the one object
+#   Maze9Rooms     BabyAI-Maze9Rooms-SN-v0      3 x 3 rooms of N x N cells, closed doors: go to the one object
+# (the last four are the MiniGrid tasks of the "No Prior Mask" paper; src/dqn_common.py registers all five).
+# action_set "task" gives the agent only the actions the task needs, "full" all 7 MiniGrid actions.
+# Training length and exploration follow from the size of the whole grid inside src/dqn_common.py (parse_args):
+# 2,000,000 steps for every grid with more than 10 cells along a side.  total_timesteps overrides the length.
+#
+# A GitHub job ends after 6 hours.  The training step is therefore stopped after 5 h 40 min and whatever the run has
+# logged by then is still uploaded and plotted (the curves; not the trained networks, which are saved at the end).
+# The learned-penalty agent is the slow one: its time per step grows with the number of grid cells.
+
+on:
+  workflow_dispatch:  # Trigger manually from GitHub UI or `gh workflow run`
+    inputs:
+      environment:
+        description: 'Task'
+        required: false
+        default: 'DoorKey'
+        type: choice
+        options:
+          - DoorKey
+          - PutNextLocal
+          - UnlockPickup
+          - Maze4Rooms
+          - Maze9Rooms
+      size:
+        description: 'N: DoorKey = side of the whole grid (20, 30, ..., 100); the other tasks = side of ONE room (e.g. 8)'
+        required: false
+        default: '20'
+      action_set:
+        description: 'Actions of the agent: task = only those the task needs, full = all 7 MiniGrid actions'
+        required: false
+        default: 'task'
+        type: choice
+        options:
+          - task
+          - full
+      num_seeds:
+        description: 'Number of seeds to run (1 to 10); exactly this many jobs per agent are created'
+        required: false
+        default: '3'
+      total_timesteps:
+        description: 'Environment steps per run; empty = decided by the grid size in src/dqn_common.py'
+        required: false
+        default: ''
+      max_steps:
+        description: 'Max steps per episode (-1 = env default)'
+        required: false
+        default: '-1'
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  setup:
+    # Turns the inputs into the environment id and the seed list [1, ..., N].
+    name: Resolve environment id and seed list
+    runs-on: ubuntu-latest
+    outputs:
+      env_id: ${{ steps.resolve.outputs.env_id }}
+      seeds: ${{ steps.resolve.outputs.seeds }}
+    steps:
+      - id: resolve
+        run: |
+          ENVIRONMENT="${{ github.event.inputs.environment || 'DoorKey' }}"
+          SIZE="${{ github.event.inputs.size || '20' }}"
+          if ! [ "$SIZE" -ge 5 ] 2>/dev/null; then
+            echo "size must be an integer of at least 5, got '$SIZE'"
+            exit 1
+          fi
+          # the id carries the size; src/dqn_common.py (register_env) builds the environment from it
+          if [ "$ENVIRONMENT" = "DoorKey" ]; then
+            ENV_ID="MiniGrid-DoorKey-${SIZE}x${SIZE}-v0"
+          else
+            ENV_ID="BabyAI-${ENVIRONMENT}-S${SIZE}-v0"
+          fi
+          echo "env_id=$ENV_ID" >> "$GITHUB_OUTPUT"
+          echo "Environment: $ENV_ID"
+
+          N="${{ github.event.inputs.num_seeds || '3' }}"
+          if ! [ "$N" -ge 1 ] 2>/dev/null; then
+            echo "num_seeds must be a positive integer, got '$N'"
+            exit 1
+          fi
+          if [ "$N" -gt 10 ]; then N=10; fi
+          LIST="[$(seq -s, 1 "$N")]"
+          echo "seeds=$LIST" >> "$GITHUB_OUTPUT"
+          echo "Seeds to run: $LIST"
+
+  train:
+    name: Train (${{ matrix.agent }}, ${{ needs.setup.outputs.env_id }}, seed ${{ matrix.seed }})
+    needs: setup
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false  # If one run fails, keep running the others
+      matrix:
+        agent: [ddqn_baseline, ddqn_reward_shaping, ddqn_learned_penalty]
+        seed: ${{ fromJSON(needs.setup.outputs.seeds) }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Agent
+        # stopped here, before GitHub ends the whole job at 6 hours, so that the upload below still runs
+        timeout-minutes: 340
+        run: |
+          TOTAL_TIMESTEPS="${{ github.event.inputs.total_timesteps }}"
+          # without total_timesteps the training length follows from the grid size inside src/dqn_common.py (parse_args)
+          STEPS_ARGUMENT=""
+          if [ -n "$TOTAL_TIMESTEPS" ]; then STEPS_ARGUMENT="--total-timesteps $TOTAL_TIMESTEPS"; fi
+
+          python src/${{ matrix.agent }}.py \
+            --env-id "${{ needs.setup.outputs.env_id }}" \
+            --seed ${{ matrix.seed }} \
+            --action-set "${{ github.event.inputs.action_set || 'task' }}" \
+            --max-steps "${{ github.event.inputs.max_steps || '-1' }}" \
+            --fixed-layout \
+            $STEPS_ARGUMENT
+
+      - name: Upload Run Results
+        if: always()  # also after a run that was stopped by the time limit: its episodes.csv and metrics.csv are complete up to that step
+        uses: actions/upload-artifact@v4
+        with:
+          name: result_large_${{ matrix.agent }}_${{ needs.setup.outputs.env_id }}_seed${{ matrix.seed }}
+          path: results/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  plot:
+    name: Generate Plots & Push to Repo
+    needs: [setup, train]
+    if: always() && needs.setup.result == 'success'  # plot what there is, even if some training jobs failed or were stopped
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # Needed to push commits back to the repo
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Download all results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: result_large_*
+          path: results/
+          merge-multiple: true
+
+      - name: Upload All Combined Results Zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: all_combined_results_large_${{ needs.setup.outputs.env_id }}
+          path: results/
+          retention-days: 14
+
+      - name: Generate Plots
+        run: |
+          ENV_ID="${{ needs.setup.outputs.env_id }}"
+          PLOTS_DIR="plots/plots_large_${ENV_ID}_${{ github.event.inputs.action_set || 'task' }}_actions_$(date +'%Y%m%d_%H%M%S')"
+          mkdir -p "$PLOTS_DIR"
+          # Learning curves: baseline vs manual penalty vs learned penalty on the same axes, per seed and as the mean
+          python src/plot_comparison.py --env-id "$ENV_ID" --plots-dir "${PLOTS_DIR}/reward_comparison"
+          # The learned penalty over training (its value for stuck, moving and greedily chosen transitions, its loss),
+          # stuck rate and episode length of all agents; the penalty maps on the grid for the runs that finished
+          python src/plot_learned_penalty.py --env-id "$ENV_ID" --plots-dir "${PLOTS_DIR}/learned_penalty"
+          # One snapshot from the middle of training, lowest seed: states of one episode drawn on the grid, each with
+          # the penalty of every action in it
+          python src/plot_penalty_snapshot.py --env-id "$ENV_ID" --plots-dir "${PLOTS_DIR}/learned_penalty"
+
+      - name: Commit and Push Plots
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+
+          git add plots/
+          git commit -m "Auto-generated large-MiniGrid comparison plots" || echo "No changes to commit"
+          git pull --rebase origin main
+          git push origin main

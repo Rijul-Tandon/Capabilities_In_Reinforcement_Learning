@@ -65,8 +65,14 @@ def main():
         for channel in range(observations.shape[1]):
             state_images[observations[:, channel] == 1] = CHANNEL_COLORS[channel]
 
-    # ---- the steps that are drawn: STATES_DRAWN of them, from the first to the last recorded one ----
-    drawn_steps = np.unique(np.linspace(0, num_steps - 1, min(STATES_DRAWN, num_steps)).round().astype(int))
+    # ---- the steps that are drawn ----
+    # A state the actor was in more than once (e.g. it stood still) is drawn once, at its first step.  Two steps are
+    # the same state when their pictures are equal.
+    first_steps = [step for step in range(num_steps)
+                   if not any(np.array_equal(state_images[step], state_images[earlier_step]) for earlier_step in range(step))]
+    # STATES_DRAWN of these, spread evenly from the first to the last one
+    chosen = np.unique(np.linspace(0, len(first_steps) - 1, min(STATES_DRAWN, len(first_steps))).round().astype(int))
+    drawn_steps = [first_steps[position] for position in chosen]
     num_rows = int(np.ceil(len(drawn_steps) / STATES_PER_ROW))
     # per state two panels, one above the other: the picture (3 parts of the height) and the bars (2 parts)
     figure, axes = plt.subplots(2 * num_rows, STATES_PER_ROW, figsize=(4.6 * STATES_PER_ROW, 6.2 * num_rows),
@@ -94,7 +100,10 @@ def main():
                 label = f"{penalty_sizes[step, action]:.2f}   (raw {raw_scores[step, action]:+.3f})"
             else:
                 label = "not tried yet"
-            bar_axis.text(bar_lengths[action] + 0.03, action, label, va="center", fontsize=8)
+            # the taken action is also marked in the text, because its bar is often too short to see (penalty 0)
+            taken = action == actions[step]
+            bar_axis.text(bar_lengths[action] + 0.03, action, label + ("   <- taken" if taken else ""), va="center", fontsize=8,
+                          color=TAKEN_COLOR if taken else "black", fontweight="bold" if taken else "normal")
         bar_axis.set_yticks(range(num_actions))
         bar_axis.set_yticklabels(action_names, fontsize=9)
         bar_axis.invert_yaxis()                 # first action on top

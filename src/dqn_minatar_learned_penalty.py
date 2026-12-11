@@ -466,6 +466,16 @@ def train(args):
                     snapshot_actions.append(action)
                     snapshot_greedy.append(action_is_greedy)
                     snapshot_finished = len(snapshot_actions) == SNAPSHOT_STEPS or terminated or truncated
+                    if snapshot_finished:
+                        # Written now and not at the end of training, so that a run that is stopped later still has it;
+                        # one row per recorded step.
+                        # env.env.channels: the game's own {channel name: channel number}, e.g. {"paddle": 0, "ball": 1, ...}
+                        channel_names = sorted(env.env.channels, key=env.env.channels.get)
+                        # known: all True, because the game copies give s'_a of every action (the MiniGrid file has False entries)
+                        np.savez_compressed(run_dir / "penalty_snapshot.npz", observations=np.array(snapshot_observations), channel_names=np.array(channel_names),
+                                            raw_scores=np.array(snapshot_raw_scores), penalty_sizes=np.array(snapshot_penalty_sizes),
+                                            known=np.ones((len(snapshot_actions), num_actions), dtype=bool), actions=np.array(snapshot_actions),
+                                            greedy=np.array(snapshot_greedy), action_names=np.array(MINATAR_ACTION_NAMES))
             recent_rating_taken.append(rating)
             if action_is_greedy:
                 recent_rating_greedy.append(rating)
@@ -596,14 +606,6 @@ def train(args):
     if learned_penalty:
         torch.save(critic_net.state_dict(), run_dir / "critic_net.pt")
         torch.save(penalty_net.state_dict(), run_dir / "penalty_net.pt")
-        # One row per recorded step; empty if no episode started in the second half of training (a very short test run).
-        # known: all True, because the game copies give s'_a of every action (the MiniGrid file has False entries).
-        # env.env.channels: the game's own {channel name: channel number}, e.g. {"paddle": 0, "ball": 1, ...}
-        channel_names = sorted(env.env.channels, key=env.env.channels.get)
-        np.savez_compressed(run_dir / "penalty_snapshot.npz", observations=np.array(snapshot_observations), channel_names=np.array(channel_names),
-                 raw_scores=np.array(snapshot_raw_scores), penalty_sizes=np.array(snapshot_penalty_sizes),
-                 known=np.ones((len(snapshot_actions), num_actions), dtype=bool), actions=np.array(snapshot_actions),
-                 greedy=np.array(snapshot_greedy), action_names=np.array(MINATAR_ACTION_NAMES))
     episode_file.close()
     metric_file.close()
     print(f"Done. Results: {run_dir}")

@@ -756,6 +756,13 @@ def train(args, double_dqn, penalty_type):
                     snapshot_actions.append(action)
                     snapshot_greedy.append(action_is_greedy)
                     snapshot_finished = len(snapshot_actions) == SNAPSHOT_STEPS or terminated or truncated
+                    if snapshot_finished:
+                        # written now and not at the end of training, so that a run that is stopped later still has it;
+                        # one row per recorded step
+                        np.savez_compressed(run_dir / "penalty_snapshot.npz", frames=np.array(snapshot_frames),
+                                            raw_scores=np.array(snapshot_raw_scores), penalty_sizes=np.array(snapshot_penalty_sizes),
+                                            known=np.array(snapshot_known), actions=np.array(snapshot_actions), greedy=np.array(snapshot_greedy),
+                                            action_names=np.array(action_names(args.env_id, args.action_set, num_actions)))
             (recent_rating_stuck if observation_unchanged else recent_rating_moved).append(rating)
             if action_is_greedy:
                 recent_rating_greedy.append(rating)
@@ -936,11 +943,6 @@ def train(args, double_dqn, penalty_type):
         torch.save(critic_net.state_dict(), run_dir / "critic_net.pt")
         torch.save(penalty_net.state_dict(), run_dir / "penalty_net.pt")
         transition_table.save(run_dir / "transition_table.npz")      # so that the plots can draw the penalty of every transition the two agents made
-        # one row per recorded step; empty if no episode started in the second half of training (a very short test run)
-        np.savez_compressed(run_dir / "penalty_snapshot.npz", frames=np.array(snapshot_frames),
-                 raw_scores=np.array(snapshot_raw_scores), penalty_sizes=np.array(snapshot_penalty_sizes),
-                 known=np.array(snapshot_known), actions=np.array(snapshot_actions), greedy=np.array(snapshot_greedy),
-                 action_names=np.array(action_names(args.env_id, args.action_set, num_actions)))
         print(f"[{args.exp_name}] learned penalty: the two agents made {len(transition_table.next_observation_of)} different (state, action) pairs")
         critic_env.close()
     np.save(run_dir / "state_action_counts.npy", state_action_counts)

@@ -154,6 +154,21 @@ once epsilon fell, first put down to the straight-line decay, was the learning r
 | 6×6 | 200,000 | 0.5 | 0.01 |
 | 8×8 | 500,000 | 0.5 | 0.01 |
 | 10×10 | 1,000,000 | 0.8 | 0.1 |
+| more than 10 cells along a side | 2,000,000 | 0.8 | 0.1 |
+
+**Larger grids and other tasks.** `dqn_common.py` builds an environment of any size from its id (`register_env`); the size that decides the row of the table is the side of the whole grid:
+
+| Environment id | Task | Whole grid | Actions (`--action-set task`) |
+|---|---|---|---|
+| `MiniGrid-DoorKey-NxN-v0` | DoorKey on N × N cells (20, 30, …, 100) | N × N | left, right, forward, pickup, toggle |
+| `BabyAI-PutNextLocal-SN-v0` | one room with 8 objects: put one object next to another | N × N | left, right, forward, pickup, drop |
+| `BabyAI-UnlockPickup-SN-v0` | two rooms: unlock the door with the key, pick up the box behind it | (2N − 1) × N | left, right, forward, pickup, drop, toggle |
+| `BabyAI-Maze4Rooms-SN-v0` | 2 × 2 rooms with closed doors: go to the one object | (2N − 1)² | left, right, forward, toggle |
+| `BabyAI-Maze9Rooms-SN-v0` | 3 × 3 rooms with closed doors: go to the one object | (3N − 2)² | left, right, forward, toggle |
+
+In the four BabyAI tasks (those of the *No Prior Mask* paper, Zhong et al. 2024) N is the side of one room. Their task is a sentence the agent does not see; with `--fixed-layout` it is the same in every episode. `--action-set full` gives the agent all 7 MiniGrid actions in any environment.
+
+The workflow `run_large_minigrid_experiments.yml` runs the three Double DQN agents on one of these (inputs: `environment`, `size`, `action_set`, `num_seeds`, `total_timesteps`, `max_steps`). **Cost.** The observation is the whole grid, so time and memory grow with the number of cells, most for the learned-penalty agent (two agents, and a penalty network that reads four copies of the observation for every action). Measured locally on one CPU thread: the baseline takes 6 ms per step on DoorKey 20×20; the learned-penalty agent 14 ms per step outside the penalty network's turns and 40 to 70 ms inside them on 20×20, 20 and 72 ms on 30×30, 100 and 223 ms on 50×50. A GitHub job ends after 6 hours, so the workflow stops a training run after 5 h 40 min and still uploads and plots its curves. On 100×100 one replay-buffer array alone is 3.4 GB (the learned-penalty agent has four) and the run does not fit the 16 GB of a GitHub runner.
 
 ---
 
@@ -300,12 +315,13 @@ Capabilities_In_Reinforcement_Learning/
 │   ├── plot_q_values.py          # Draws the Q-values of two agents as heatmaps & a bar chart (learned penalty: the action it takes is written in the cell)
 │   ├── plot_learned_penalty.py   # The learned penalty over training (stuck, moving and greedily chosen transitions, its loss), penalty maps on the grid; stuck rate and episode length of every agent
 │   ├── plot_game_learned_penalty.py # Atari and MinAtar: return and episode length of every agent, the return of every seed; the penalty network's outputs, shares and loss
-│   ├── plot_penalty_snapshot.py  # MiniGrid and MinAtar: one snapshot from the middle of training, the penalty network's raw scores and the penalties after the rescaling
+│   ├── plot_penalty_snapshot.py  # MiniGrid and MinAtar: one snapshot from the middle of training, states of one episode drawn on the grid, each with the penalty of every action
 │   ├── statistical_analysis.py   # Paired Wilcoxon test: reward shaping vs baseline across seeds
 │   └── architecture_diagram.py   # Draws the architecture figure of the VQ-VAE agent
 ├── .github/workflows/
 │   ├── run_experiments.yml       # Baseline vs reward shaping on both envs
 │   ├── run_learned_penalty_experiments.yml   # Baseline vs manual penalty vs learned penalty
+│   ├── run_large_minigrid_experiments.yml    # The same three agents on DoorKey NxN, PutNextLocal, UnlockPickup, Maze 4 / 9 Rooms of a chosen size
 │   ├── run_q_value_visualization.yml         # Visualizing Q values: baseline vs reward shaping
 │   ├── run_atari_learned_penalty.yml         # Atari: baseline vs learned penalty on raw frames and/or VQ-VAE codes
 │   └── run_minatar_learned_penalty.yml       # MinAtar: baseline vs learned penalty
@@ -407,7 +423,7 @@ results/MiniGrid-DoorKey-6x6-v0__ddqn_learned_penalty__1__1718300000/
 ├── q_net.pt              # Saved Q-network weights
 ├── state_action_counts*.npy   # How often each action was taken in each cell, direction and task stage
 ├── penalty_net.pt        # Learned penalty only: the trained penalty network
-├── penalty_snapshot.npz  # Learned penalty only: scores and penalties of all actions in up to 30 steps of one episode from the middle of training
+├── penalty_snapshot.npz  # Learned penalty only: a picture of the state, and the scores and penalties of all its actions, for up to 30 steps of one episode from the middle of training
 └── transition_table.npz  # Learned penalty only: what every action did in every state the agent visited
 ```
 
@@ -417,7 +433,7 @@ Paths are relative to the run folder `plots/plots_learned_penalty_<env>_<grid>_<
 - `learned_penalty/learned_penalty_loss.png` — the loss of the penalty network.
 - `learned_penalty/stuck_rate_by_agent.png`, `episode_length_by_agent.png` — the share of steps that changed nothing and the episode length of the three agents over training.
 - `learned_penalty/<env>_penalty_map_seed<k>[_stage].png` — the trained network on every action the agent tried in every state, drawn on the grid: one mark per action (arrow = forward, bar = forward blocked, triangle = turn, diamond = pickup, square = toggle), coloured by the penalty size (rescaled inside each state, as in training); one panel per facing direction, one figure per task stage (DoorKey: `initial`, `key_picked`, `door_opened`). This shows which transitions are penalised where.
-- `learned_penalty/<env>_penalty_snapshot_seed<k>.png` — one snapshot from the middle of training, for the lowest seed only: up to 30 consecutive steps of the first episode the actor starts in the second half of training, one row per step and one column per action. Left: the raw score the penalty network gives each action. Right: the penalty size after the rescaling inside the state. The black frame is the action the actor took (`(random)` beside the step when it was not the greedy one); a grey cell is an action whose next state was not known yet.
+- `learned_penalty/<env>_penalty_snapshot_seed<k>.png` — one snapshot from the middle of training, for the lowest seed only: up to 8 different states of the first episode the actor starts in the second half of training, each drawn as a picture of the grid (MinAtar: the observation, one colour per object) with one bar per action under it: the penalty size after the rescaling inside the state, with the raw score of the penalty network written beside it. The action the actor took is marked in blue (`(random)` in the title when it was not the greedy one); `not tried yet` is an action whose next state was not known yet.
 - `visualizing_q_values_learned_penalty/q_values/...` — `max_a Q(s, a)` of the baseline and the learned-penalty agent for every free cell and facing direction, with the argmax action written in the cell.
 - `reward_comparison/<env>_test_seed<k>_q_values.png` — visited cells and actions of evaluation episodes.
 

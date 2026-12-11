@@ -144,7 +144,7 @@ jobs:
           # episodic return (mean over seeds, and every seed on its own) and episode length of both agents; the
           # penalty network's outputs, shares and loss
           python src/plot_game_learned_penalty.py --env-id "minatar_${GAME}" --plots-dir "$PLOTS_DIR"
-          # one snapshot from the middle of training, lowest seed: raw scores and penalties after the rescaling
+          # one snapshot from the middle of training, lowest seed: states of one episode, each with the penalty of every action in it
           python src/plot_penalty_snapshot.py --env-id "minatar_${GAME}" --plots-dir "$PLOTS_DIR"
 
       - name: Commit and Push Plots
