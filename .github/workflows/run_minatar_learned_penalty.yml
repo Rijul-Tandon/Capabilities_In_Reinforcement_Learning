@@ -5,7 +5,7 @@ name: Run MinAtar Learned-Penalty Experiments
 #   ddqn_baseline:         Q-network trained on the original reward, action = argmax_a Q(s, a)
 #   ddqn_learned_penalty:  two agents side by side.  A critic is a complete baseline agent in its own copy of the
 #                          game (own actions, own replay buffer, original reward).  A penalty network reads a
-#                          transition as [s, s', s - s', s' - s] and gives it a score; inside each state the scores
+#                          transition as [s, s', s - s', s' - s] with its action and gives it a score; inside each state the scores
 #                          are rescaled so that the action with the smallest score gets penalty 0 and the one with
 #                          the largest gets -1 (never all 0, never all -1, never all the same).  An actor, the agent
 #                          that is evaluated, is trained on the reward plus that penalty from its own replay buffer.
@@ -141,8 +141,11 @@ jobs:
         run: |
           GAME="${{ github.event.inputs.game || 'breakout' }}"
           PLOTS_DIR="plots/plots_minatar_learned_penalty_${GAME}_$(date +'%Y%m%d_%H%M%S')"
-          # episodic return and episode length of both agents; the penalty network's outputs, shares and loss
+          # episodic return (mean over seeds, and every seed on its own) and episode length of both agents; the
+          # penalty network's outputs, shares and loss
           python src/plot_game_learned_penalty.py --env-id "minatar_${GAME}" --plots-dir "$PLOTS_DIR"
+          # one snapshot from the middle of training, lowest seed: raw scores and penalties after the rescaling
+          python src/plot_penalty_snapshot.py --env-id "minatar_${GAME}" --plots-dir "$PLOTS_DIR"
 
       - name: Commit and Push Plots
         run: |

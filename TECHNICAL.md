@@ -39,7 +39,7 @@ penalty comes from:
 |---|---|---|
 | none | Double DQN baseline | `src/ddqn_baseline.py` |
 | a fixed rule: the observation did not change | reward-shaped Double DQN | `src/ddqn_reward_shaping.py` |
-| a second network that reads the transition $[s, s', s - s', s' - s]$ and gives it a penalty between 0 and $-1$, trained to raise the value a critic (a baseline agent on the original reward) gives to the agent's choices | learned-penalty Double DQN | `src/ddqn_learned_penalty.py` |
+| a second network that reads the transition $[s, s', s - s', s' - s]$ with its action and gives it a penalty between 0 and $-1$, trained to raise the value a critic (a baseline agent on the original reward) gives to the agent's choices | learned-penalty Double DQN | `src/ddqn_learned_penalty.py` |
 | a VQ-VAE: the discrete code of the state did not change | VQ-VAE "masked" agents | `src/dqn_vqvae_masked.py`, `src/dqn_atari_vqvae_masked.py` |
 
 ---
@@ -363,14 +363,17 @@ The code is in [`src/dqn_common.py`](src/dqn_common.py): the classes `Transition
 $z_\eta(s, s')$ (any real number):
 
 ```
-[ s, s', s - s', s' - s ] (4 x 112 / 196 / 304) -> Linear(256) -> ReLU -> Linear(256) -> ReLU -> Linear(1) = score
+[ s, s', s - s', s' - s, one-hot a ] (4 x 112 / 196 / 304, plus the number of actions) -> Linear(256) -> ReLU -> Linear(256) -> ReLU -> Linear(1) = score
 ```
 
 - The input (`transition_inputs`) is the two observation vectors of
   [section 5.1](#51-observation-vector-input-of-the-q-network) and their difference both ways. The difference parts
   are all zeros exactly when the action changed nothing, which is what the manual penalty tests for; the two
   observations let the network rate the same change differently depending on where it happens.
-- The network has one output and never sees an action: it rates transitions, it does not choose.
+- The action that made the transition is a further input, as a one-hot vector (`scores_of_all_actions`). $s'$
+  already follows from $s$ and the action here, so the action is new information only where several actions lead to
+  the same $s'$ (the actions that change nothing): without it those always get the same score.
+- The network has one output: it rates one (transition, action) pair at a time, it does not choose.
 - The hidden layers start as the Q-network's do. The output layer starts with zero weights, so all scores are equal
   at first.
 
@@ -485,7 +488,8 @@ $\max(0, 0.01 - \text{Var}(P))$; and on a small standard deviation, $\max(0, 0.1
 DoorKey (6x6 seeds 1 and 2, 8x8 seed 1) each of them lost at least one of the three runs: either the agent stood
 still on a free no-op while a step of its path was penalised, or all penalties still became alike.
 
-One Adam step with learning rate `PENALTY_LR`, gradient clipped to norm 10.
+One Adam step with the Q-networks' learning rate `LEARNING_RATE` (the penalty network had its own, 1e-3, until
+2026-12-11), gradient clipped to norm 10.
 
 ### 8.4 What is recorded
 
@@ -646,7 +650,8 @@ the game's random number generator, hence it is exact once sticky actions are sw
   10% of training, as a square root as on MiniGrid). Episodes are cut at 10,000 steps (the games have no limit of
   their own, except Freeway).
 - Penalty network: the same layers with one output, the score, on the stacked channels $[s, s', s - s', s' - s]$
-  (the difference channels are all zeros when the action changes nothing). The scores of the six actions of a state
+  (the difference channels are all zeros when the action changes nothing). The one-hot action is joined to the
+  output of the convolution, before the first linear layer. The scores of the six actions of a state
   are rescaled to penalties as on MiniGrid ([8.1](#81-the-penalty-network-and-the-transition-table)): smallest
   score 0, largest score `PENALTY` $= -1$ (a MinAtar point is worth $+1$). Every $s'_a$ is known here; when every
   action leads to the same observation the scores are equal and no action is penalised.
@@ -700,10 +705,10 @@ Training length and exploration follow from the grid size inside `dqn_common.py`
 
 | Folder | Script | Content |
 |---|---|---|
-| `reward_comparison/` | `plot_comparison.py`, `plot_state_action_freq.py` | original return, shaped return, goal rate and TD loss over training, per seed and as the mean over seeds; evaluation heat maps of visited cells and preferred actions |
+| `reward_comparison/` | `plot_comparison.py`, `plot_state_action_freq.py` | original return, shaped return and goal rate over training, per seed and as the mean over seeds; evaluation heat maps of visited cells and preferred actions |
 | `visualizing_q_values*/` | `plot_q_values.py` | $\max_a Q(s, a)$ of two agents for every cell, facing direction and task stage, with the argmax action written in the cell |
 | `action_freq/` | `plot_training_action_freq.py` | JSON report of the useless actions taken during training |
-| `learned_penalty/` | `plot_learned_penalty.py` | the learned penalty over training: the penalty size (0 to 1; the penalty is $-1$ times it) for the transitions that change nothing, for the moving ones and for those chosen greedily, with the end of the warm-up and of the turns marked (`learned_penalty_values.png`), its loss (`learned_penalty_loss.png`); the penalty maps, one per seed and task stage (`<env>_penalty_map_seed<k>[_stage].png`): every action the agent tried in every state, coloured by the network's output, one panel per facing direction; the stuck rate and episode length of all agents (`stuck_rate_by_agent.png`, `episode_length_by_agent.png`) |
+| `learned_penalty/` | `plot_learned_penalty.py`, `plot_penalty_snapshot.py` | the learned penalty over training: the penalty size (0 to 1; the penalty is $-1$ times it) for the transitions that change nothing, for the moving ones and for those chosen greedily, with the end of the warm-up and of the turns marked (`learned_penalty_values.png`), its loss (`learned_penalty_loss.png`); the penalty maps, one per seed and task stage (`<env>_penalty_map_seed<k>[_stage].png`): every action the agent tried in every state, coloured by the network's output, one panel per facing direction; the stuck rate and episode length of all agents (`stuck_rate_by_agent.png`, `episode_length_by_agent.png`); one snapshot from the middle of training for the lowest seed (`<env>_penalty_snapshot_seed<k>.png`): the raw scores of all actions in up to 30 consecutive steps of one episode of the actor, and the penalty sizes after the rescaling |
 | run folder root | `statistical_analysis.py` (`run_experiments.yml` only) | paired Wilcoxon signed-rank test, reward shaping against the baseline |
 
 **`run_atari_learned_penalty.yml`** runs [section 9.2](#92-the-learned-penalty-on-atari) on one game, with its own
@@ -719,13 +724,15 @@ older).
 
 One job per (agent, seed), each limited to the 6 hours of a GitHub job; the plot job writes
 `plots/plots_atari_learned_penalty_<game>_<timestamp>/` with `plot_game_learned_penalty.py` (return and episode
-length of every agent, the penalty network's outputs, shares and loss, all as the mean over seeds). The default
+length of every agent, the penalty network's outputs, shares and loss, all as the mean over seeds, and the return
+of every seed on its own in `episodic_return_per_seed.png`). The default
 step count is what fits a CPU runner with the slow `raw` agent; a 10M-step run belongs on the cluster.
 
 **`run_minatar_learned_penalty.yml`** runs [section 9.3](#93-the-learned-penalty-on-minatar) on one game
 (`requirements_minatar.txt`): inputs `game` (breakout, freeway, asterix, seaquest, space_invaders), `num_seeds`
 (default 3) and `total_timesteps` (default 1,000,000); agents `ddqn_baseline` and `ddqn_learned_penalty`; plots in
-`plots/plots_minatar_learned_penalty_<game>_<timestamp>/`, drawn by the same `plot_game_learned_penalty.py`.
+`plots/plots_minatar_learned_penalty_<game>_<timestamp>/`, drawn by the same `plot_game_learned_penalty.py`, and the
+snapshot from the middle of training by `plot_penalty_snapshot.py` (the run writes the same `penalty_snapshot.npz`).
 
 **Atari on OzSTAR.** `hpc/ozstar/submit_atari_matrix.py` submits one SLURM GPU job per (game, agent, seed) for
 `ALE/DemonAttack-v5`, `ALE/BeamRider-v5`, `ALE/MsPacman-v5` and `ALE/Qbert-v5`; the agents include
@@ -746,6 +753,7 @@ Each training run writes a folder `results/<env_id>__<agent>__<seed>__<timestamp
 | `critic_net.pt` | learned penalty only: the critic, a baseline agent trained beside the actor on the original reward |
 | `state_action_counts*.npy` | how often each action was taken in each (cell, direction, stage): whole training, last half, last quarter |
 | `penalty_net.pt` | learned penalty only: the trained penalty network |
+| `penalty_snapshot.npz` | learned penalty only: for up to 30 steps of the first episode the actor starts in the second half of training, the scores of all actions (`raw_scores`), the penalty sizes after the rescaling (`penalty_sizes`), which actions had a known $s'_a$ (`known`), the action taken (`actions`) and whether it was the greedy one (`greedy`); from the network whose penalties the actor's reward carries at that step |
 | `transition_table.npz` | learned penalty only: the transition table, what every action did in every state the agent visited (the observations of $s$ and $s'$ of every (state, action) pair taken) |
 
 An Atari run of `dqn_atari_learned_penalty.py` writes `config.json`, `episodes.csv` (step, return, length, epsilon),

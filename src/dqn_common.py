@@ -7,6 +7,7 @@ import argparse
 import csv
 import json
 import random
+import re
 import time
 from collections import deque
 from pathlib import Path
@@ -17,6 +18,8 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from minigrid.envs.babyai.core.roomgrid_level import RoomGridLevel
+from minigrid.envs.babyai.unlock import UnlockPickup
 from minigrid.wrappers import FullyObsWrapper, ImgObsWrapper
 from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
@@ -57,11 +60,12 @@ PENALTY = -1.0
 # and a penalty network sits between them:
 #   critic   a complete baseline agent: its own environment, its own epsilon-greedy actions, its own replay buffer,
 #            the ORIGINAL reward.  It never sees a penalty or a transition of the actor, and trains at every step.
-#   penalty  an MLP that reads a transition as [s, s', s - s', s' - s] and gives it a score (any real number).  The
-#            scores of the actions of ONE state are rescaled to penalties: the action with the smallest score gets
-#            penalty 0, the one with the largest score gets PENALTY, the others lie in between
-#            (penalties_of_all_actions).  So in every state the penalties are never all 0, never all PENALTY and
-#            never all the same, by construction; the MLP only decides the order of the actions.
+#   penalty  an MLP that reads a transition as [s, s', s - s', s' - s] together with the action a that made it (a
+#            one-hot vector) and gives it a score (any real number).  The scores of the actions of ONE state are
+#            rescaled to penalties: the action with the smallest score gets penalty 0, the one with the largest
+#            score gets PENALTY, the others lie in between (penalties_of_all_actions).  So in every state the
+#            penalties are never all 0, never all PENALTY and never all the same, by construction; the MLP only
+#            decides the order of the actions.  Its Adam learning rate is LEARNING_RATE, as for the Q-networks.
 #   actor    the agent that is evaluated: exactly the reward-shaped agent, with the penalty network's value in place
 #            of the fixed rule.  Its own environment, actions and replay buffer; the buffer stores the shaped reward
 #            r + penalty(s, s').  Its TD target bootstraps from its own target network, never from the critic, and no
@@ -82,9 +86,12 @@ PENALTY = -1.0
 PENALTY_START_FRACTION = 0.25
 PENALTY_END_FRACTION = 0.75
 PENALTY_TURN_STEPS = 5000           # 500 gradient steps per turn (TRAIN_FREQUENCY 10)
-PENALTY_LR = 1e-3                   # Adam learning rate of the penalty network
 
 LOG_INTERVAL = 1000                 # steps between two rows of metrics.csv
+# Learned penalty: a picture of the state and the scores and penalties of all its actions are saved for at most this
+# many steps of ONE episode of the actor, the first episode that starts in the second half of training
+# (penalty_snapshot.npz, plot_penalty_snapshot.py)
+SNAPSHOT_STEPS = 30
 MAX_GRADIENT_NORM = 10.0            # gradients are clipped to this norm before every optimizer step
 MINIGRID_ACTION_NAMES = ["left", "right", "forward", "pickup", "drop", "toggle", "done"]   # MiniGrid action indices 0..6
 
@@ -108,16 +115,23 @@ def parse_args(default_exp_name):
 
     args = parser.parse_args()
 
-    # Settings that depend on the grid size named in --env-id (larger grids train longer and keep exploring more)
-    if "10x10" in args.env_id:
-        grid_total_timesteps = 1_000_000
+    # Settings that depend on the size of the grid of --env-id (larger grids train longer and keep exploring more).
+    # grid_side: cells along one side of the whole grid (grid_side_length, in the ENVIRONMENT section below), e.g.
+    # 30 for MiniGrid-DoorKey-30x30-v0 and 22 for the 3 x 3 rooms of BabyAI-Maze9Rooms-S8-v0.
+    grid_side = grid_side_length(args.env_id)
+    if grid_side > 10:
+        grid_total_timesteps = 2_000_000
         args.exploration_fraction = 0.80        # epsilon decays over this fraction of training
         args.end_epsilon = 0.1                  # epsilon stays at this value after the decay
-    elif "8x8" in args.env_id:
+    elif grid_side > 8:                         # 10x10
+        grid_total_timesteps = 1_000_000
+        args.exploration_fraction = 0.80
+        args.end_epsilon = 0.1
+    elif grid_side > 6:                         # 8x8
         grid_total_timesteps = 500_000
         args.exploration_fraction = 0.50
         args.end_epsilon = 0.01
-    else:                                       # 6x6, and environments without one of the sizes above in their name
+    else:                                       # 6x6 and smaller, and environments without a size in their id
         grid_total_timesteps = 2000_00
         args.exploration_fraction = 0.50
         args.end_epsilon = 0.01
@@ -130,15 +144,63 @@ def parse_args(default_exp_name):
 # ENVIRONMENT
 # ============================================================================
 
-# Grid sizes that MiniGrid does not register itself
-if "MiniGrid-Empty-Random-8x8-v0" not in gym.envs.registry.keys():
-    gym.register(id="MiniGrid-Empty-Random-8x8-v0", entry_point="minigrid.envs.empty:EmptyEnv",
-                 kwargs={"size": 8, "agent_start_pos": None})
-if "MiniGrid-Empty-Random-10x10-v0" not in gym.envs.registry.keys():
-    gym.register(id="MiniGrid-Empty-Random-10x10-v0", entry_point="minigrid.envs.empty:EmptyEnv",
-                 kwargs={"size": 10, "agent_start_pos": None})
-if "MiniGrid-DoorKey-10x10-v0" not in gym.envs.registry.keys():
-    gym.register(id="MiniGrid-DoorKey-10x10-v0", entry_point="minigrid.envs.doorkey:DoorKeyEnv", kwargs={"size": 10})
+# Environments of a chosen size.  The size is part of the id:
+#   MiniGrid-Empty-Random-NxN-v0, MiniGrid-DoorKey-NxN-v0    the whole grid is N x N cells (walls included)
+#   BabyAI-PutNextLocal-SN-v0     one room of N x N cells with 8 objects: put one object next to another
+#   BabyAI-UnlockPickup-SN-v0     two rooms of N x N cells: unlock the door with the key, pick up the box behind it
+#   BabyAI-Maze4Rooms-SN-v0       2 x 2 rooms of N x N cells, closed doors: go to the one object in the maze
+#   BabyAI-Maze9Rooms-SN-v0       3 x 3 rooms of N x N cells, closed doors: go to the one object in the maze
+# (PutNextLocal, UnlockPickup and the two mazes are the MiniGrid tasks of the "No Prior Mask" paper, Zhong et al. 2024.)
+# A BabyAI task is named in a sentence the agent never sees; with --fixed-layout the task is the same in every episode.
+
+def size_in_env_id(env_id):
+    """The size N written in an environment id, e.g. 30 for MiniGrid-DoorKey-30x30-v0 and 8 for BabyAI-Maze9Rooms-S8-v0;
+    None for an id without a size."""
+    size_match = re.search(r"-S?(\d+)(x\d+)?-v\d+$", env_id)      # "-30x30-v0" or "-S8-v0" at the end of the id
+    return int(size_match.group(1)) if size_match else None
+
+
+def grid_side_length(env_id):
+    """Number of cells along one side of the WHOLE grid of env_id (rooms next to each other share a wall)."""
+    size = size_in_env_id(env_id)
+    if size is None:
+        return 6                    # an id without a size: handled like the smallest grid, as before
+    if "UnlockPickup" in env_id or "Maze4Rooms" in env_id:
+        return 2 * size - 1         # two rooms side by side
+    if "Maze9Rooms" in env_id:
+        return 3 * size - 2         # three rooms side by side
+    return size
+
+
+class UnlockPickupOfSize(UnlockPickup):
+    """BabyAI UnlockPickup with a chosen room size (the original fixes the room size at 6)."""
+
+    def __init__(self, room_size, **kwargs):
+        self.distractors = False        # no objects besides the key and the box
+        # the parent of UnlockPickup directly, because UnlockPickup.__init__ does not let the room size through
+        RoomGridLevel.__init__(self, num_rows=1, num_cols=2, room_size=room_size, **kwargs)
+
+
+def register_env(env_id):
+    """Registers env_id with Gymnasium, unless MiniGrid already provides it or it is not one of the ids listed above."""
+    if env_id in gym.envs.registry.keys():
+        return
+    size = size_in_env_id(env_id)
+    if env_id.startswith("MiniGrid-Empty-Random-"):
+        gym.register(id=env_id, entry_point="minigrid.envs.empty:EmptyEnv", kwargs={"size": size, "agent_start_pos": None})
+    elif env_id.startswith("MiniGrid-DoorKey-"):
+        gym.register(id=env_id, entry_point="minigrid.envs.doorkey:DoorKeyEnv", kwargs={"size": size})
+    elif env_id.startswith("BabyAI-PutNextLocal-S"):
+        gym.register(id=env_id, entry_point="minigrid.envs.babyai:PutNextLocal", kwargs={"room_size": size, "num_objs": 8})
+    elif env_id.startswith("BabyAI-UnlockPickup-S"):
+        gym.register(id=env_id, entry_point=UnlockPickupOfSize, kwargs={"room_size": size})
+    elif env_id.startswith("BabyAI-Maze4Rooms-S"):
+        # GoTo with one object ("num_dists": 1) is BabyAI's GoToObjMaze
+        gym.register(id=env_id, entry_point="minigrid.envs.babyai:GoTo",
+                     kwargs={"room_size": size, "num_rows": 2, "num_cols": 2, "num_dists": 1, "doors_open": False})
+    elif env_id.startswith("BabyAI-Maze9Rooms-S"):
+        gym.register(id=env_id, entry_point="minigrid.envs.babyai:GoTo",
+                     kwargs={"room_size": size, "num_rows": 3, "num_cols": 3, "num_dists": 1, "doors_open": False})
 
 
 def minigrid_action_map(env_id, action_set):
@@ -151,6 +213,12 @@ def minigrid_action_map(env_id, action_set):
         return [0, 1, 2]                # left, right, forward
     if "DoorKey" in env_id:
         return [0, 1, 2, 3, 5]          # + pickup (key) and toggle (door)
+    if "PutNextLocal" in env_id:
+        return [0, 1, 2, 3, 4]          # + pickup and drop (an object is carried next to another one)
+    if "UnlockPickup" in env_id:
+        return [0, 1, 2, 3, 4, 5]       # + pickup, toggle, and drop: the key must be put down before the box can be picked up
+    if "Maze4Rooms" in env_id or "Maze9Rooms" in env_id:
+        return [0, 1, 2, 5]             # + toggle (the doors between the rooms are closed)
     return None
 
 
@@ -207,6 +275,7 @@ class FlatImageAndDirectionWrapper(gym.ObservationWrapper):
 
 def make_env(env_id, seed, action_set, max_steps=-1):
     """The MiniGrid environment with all wrappers.  max_steps <= 0 keeps MiniGrid's own episode step limit."""
+    register_env(env_id)
     if max_steps is not None and max_steps > 0:
         env = gym.make(env_id, max_steps=max_steps)
     else:
@@ -273,15 +342,16 @@ def transition_inputs(observations, next_observations):
 
 
 class TransitionPenaltyNetwork(nn.Module):
-    """MLP that gives a transition [s, s', s - s', s' - s] (transition_inputs) a score: (..., 4 * observation_dim) -> (...,),
-    any real number.  The scores of the actions of one state are turned into penalties by penalties_of_all_actions."""
+    """MLP that gives a transition [s, s', s - s', s' - s] (transition_inputs) and the action that made it a score:
+    (..., 4 * observation_dim) and (..., num_actions) -> (...,), any real number.  The scores of the actions of one
+    state are turned into penalties by penalties_of_all_actions."""
 
-    def __init__(self, observation_dim, hidden_size):
+    def __init__(self, observation_dim, num_actions, hidden_size):
         super().__init__()
-        # the same two hidden layers as the Q-network, and ONE output: the network never sees an action and never
-        # chooses one, it only rates a transition
+        # the same two hidden layers as the Q-network, and ONE output: the network rates one (transition, action)
+        # pair at a time, it does not choose an action
         self.network = nn.Sequential(
-            nn.Linear(4 * observation_dim, hidden_size),
+            nn.Linear(4 * observation_dim + num_actions, hidden_size),
             nn.ReLU(),
             nn.Linear(hidden_size, hidden_size),
             nn.ReLU(),
@@ -291,8 +361,10 @@ class TransitionPenaltyNetwork(nn.Module):
         # With equal scores no action of a state is penalised: the network starts from "no penalty anywhere".
         nn.init.zeros_(self.network[4].weight)
 
-    def forward(self, transition_vectors):
-        return self.network(transition_vectors.float()).squeeze(-1)    # (..., 1) -> (...,): the score
+    def forward(self, transition_vectors, one_hot_actions):
+        # the action is joined to the transition as a one-hot vector: (..., 4 * observation_dim + num_actions)
+        network_inputs = torch.cat([transition_vectors.float(), one_hot_actions], dim=-1)
+        return self.network(network_inputs).squeeze(-1)                 # (..., 1) -> (...,): the score
 
 
 class TransitionTable:
@@ -338,15 +410,24 @@ class TransitionTable:
         return table
 
 
+def scores_of_all_actions(penalty_net, observations, next_observations_of_actions):
+    """The penalty network's score of (s, a, s'_a) for every action a of every state of the batch: (batch, num_actions),
+    any real numbers.  observations: (batch, observation_dim); next_observations_of_actions: (batch, num_actions, observation_dim)."""
+    batch_size, num_actions = next_observations_of_actions.shape[:2]
+    observations_per_action = observations.unsqueeze(1).expand(-1, num_actions, -1)                 # (batch, num_actions, observation_dim): s, repeated per action
+    # Row a of the identity matrix is the one-hot vector of action a; every state has the same actions, so the matrix
+    # is repeated per state: (batch, num_actions, num_actions)
+    one_hot_actions = torch.eye(num_actions, device=observations.device).unsqueeze(0).expand(batch_size, -1, -1)
+    return penalty_net(transition_inputs(observations_per_action, next_observations_of_actions), one_hot_actions)
+
+
 def penalties_of_all_actions(penalty_net, observations, next_observations_of_actions, known):
-    """penalty(s, s'_a) of every action a of every state of the batch: (batch, num_actions) values in [-1, 0].
+    """penalty(s, a, s'_a) of every action a of every state of the batch: (batch, num_actions) values in [-1, 0].
     Inside each state the action with the smallest score gets 0 and the one with the largest score gets PENALTY.
     observations: (batch, observation_dim); next_observations_of_actions: (batch, num_actions, observation_dim);
     known: (batch, num_actions) bool, False where the action was never taken in the state (penalty 0).
     Carries the gradient of the penalty network."""
-    num_actions = next_observations_of_actions.shape[1]
-    observations_per_action = observations.unsqueeze(1).expand(-1, num_actions, -1)                 # (batch, num_actions, observation_dim): s, repeated per action
-    scores = penalty_net(transition_inputs(observations_per_action, next_observations_of_actions))  # (batch, num_actions)
+    scores = scores_of_all_actions(penalty_net, observations, next_observations_of_actions)         # (batch, num_actions)
     # The smallest and the largest score among the KNOWN actions of each state.  An unknown action is set to +inf
     # (-inf) first, so that it can never be the smallest (largest).  Every state passed in has at least one known
     # action: the one that was taken in it.
@@ -457,7 +538,6 @@ def train(args, double_dqn, penalty_type):
         learning_starts=LEARNING_STARTS, train_frequency=TRAIN_FREQUENCY, target_network_frequency=TARGET_NETWORK_FREQUENCY,
         start_epsilon=START_EPSILON, exploration_power=EXPLORATION_POWER, penalty=PENALTY,
         penalty_start_fraction=PENALTY_START_FRACTION, penalty_end_fraction=PENALTY_END_FRACTION, penalty_turn_steps=PENALTY_TURN_STEPS,
-        penalty_lr=PENALTY_LR,
         double_dqn=double_dqn, penalty_type=penalty_type,
     )
     with open(run_dir / "config.json", "w", encoding="utf-8") as config_file:
@@ -527,15 +607,15 @@ def train(args, double_dqn, penalty_type):
         recent_critic_goals = deque(maxlen=100)     # 1 / 0 per episode of the critic: goal reached
         # penalty_net is trained in its turns; penalty_target_net holds the penalties the actor learns in its turn
         # (a snapshot of penalty_net taken when that turn starts; the two are equal throughout the actor's turn)
-        penalty_net = TransitionPenaltyNetwork(observation_dim, HIDDEN_SIZE).to(device)
-        penalty_target_net = TransitionPenaltyNetwork(observation_dim, HIDDEN_SIZE).to(device)
+        penalty_net = TransitionPenaltyNetwork(observation_dim, num_actions, HIDDEN_SIZE).to(device)
+        penalty_target_net = TransitionPenaltyNetwork(observation_dim, num_actions, HIDDEN_SIZE).to(device)
         penalty_target_net.load_state_dict(penalty_net.state_dict())
-        penalty_optimizer = torch.optim.Adam(penalty_net.parameters(), lr=PENALTY_LR)
+        penalty_optimizer = torch.optim.Adam(penalty_net.parameters(), lr=LEARNING_RATE)       # the Q-networks' learning rate
         transition_table = TransitionTable(num_actions)     # filled by the transitions of both agents
         penalty_start_step = PENALTY_START_FRACTION * args.total_timesteps      # the warm-up (no penalty) ends here
         penalty_end_step = PENALTY_END_FRACTION * args.total_timesteps          # the turns end here; the actor trains on
         previous_phase = "warm-up"                                              # phase of the previous step (see the loop)
-        print(f"[{args.exp_name}] learned penalty: MLP with {4 * observation_dim} inputs ([s, s', s - s', s' - s], observations of {observation_dim} values), "
+        print(f"[{args.exp_name}] learned penalty: MLP with {4 * observation_dim + num_actions} inputs ([s, s', s - s', s' - s] of observations of {observation_dim} values, and the one-hot action), "
               f"two hidden layers of {HIDDEN_SIZE} units and 1 output, the score; in each state the smallest score gets penalty 0, the largest {PENALTY}.  "
               f"No penalty until step {penalty_start_step:.0f}, then turns of {PENALTY_TURN_STEPS} steps until step {penalty_end_step:.0f}")
         last_penalty_loss = float("nan")            # loss of the last gradient step of the penalty network, for metrics.csv
@@ -544,6 +624,17 @@ def train(args, double_dqn, penalty_type):
         recent_rating_stuck = deque(maxlen=1000)    # the penalty size (0 to 1) of recent transitions that changed nothing
         recent_rating_moved = deque(maxlen=1000)    # of recent transitions that changed the observation
         recent_rating_greedy = deque(maxlen=1000)   # of the recent transitions made by a greedy choice
+        # Snapshot of the penalties for plot_penalty_snapshot.py: one list entry per recorded step (see SNAPSHOT_STEPS)
+        snapshot_frames = []                        # a picture of the grid in the state s, (height, width, 3) each
+        # pixels per grid cell in that picture: the whole picture is about 256 pixels wide, a cell at least 4
+        snapshot_tile_pixels = max(4, 256 // max(env.unwrapped.width, env.unwrapped.height))
+        snapshot_raw_scores = []                    # the scores of all actions of the state, (num_actions,) each
+        snapshot_penalty_sizes = []                 # the same scores after the rescaling inside the state, 0 to 1
+        snapshot_known = []                         # which actions had a known s'_a at that step
+        snapshot_actions = []                       # the action the actor took
+        snapshot_greedy = []                        # whether that action was the greedy one (False: a random action)
+        snapshot_started = False                    # True from the first step of the recorded episode
+        snapshot_finished = False                   # True once SNAPSHOT_STEPS steps are recorded or that episode has ended
 
     # ---- counters ----
     # How often each action was taken in each (x, y, direction), split by task stage:
@@ -625,6 +716,15 @@ def train(args, double_dqn, penalty_type):
         if global_step >= args.total_timesteps * 0.75:
             state_action_counts_last_quarter[agent_x, agent_y, agent_direction, action, stage] += 1
 
+        # ---- learned penalty: the picture of the state s for the snapshot, taken before the step changes the grid ----
+        if learned_penalty and not snapshot_finished:
+            # the snapshot starts with the first episode that begins in the second half of training
+            # (episode_length is 0 on the first step of an episode)
+            if episode_length == 0 and global_step >= args.total_timesteps // 2:
+                snapshot_started = True
+            if snapshot_started:
+                snapshot_frames.append(env.unwrapped.get_frame(highlight=False, tile_size=snapshot_tile_pixels))
+
         # ---- act ----
         next_observation, env_reward, terminated, truncated, _ = env.step(action)
         observation_unchanged = bool(np.array_equal(observation, next_observation))     # e.g. the agent walked into a wall
@@ -646,6 +746,16 @@ def train(args, double_dqn, penalty_type):
                     penalty = float(penalties_of_all_actions(penalty_target_net, observation_tensor, next_observations_here, known_here)[0, action].item())
                 # the penalty size (0 to 1) the network in training gives this transition, for the metrics
                 rating = float(penalties_of_all_actions(penalty_net, observation_tensor, next_observations_here, known_here)[0, action].item() / PENALTY)
+                # ---- snapshot from the middle of training: the scores behind the penalties of this state ----
+                # (its picture was stored before the step, above)
+                if snapshot_started and not snapshot_finished:
+                    # penalty_target_net: the network whose penalties the actor's reward carries at this step
+                    snapshot_raw_scores.append(scores_of_all_actions(penalty_target_net, observation_tensor, next_observations_here)[0].cpu().numpy())
+                    snapshot_penalty_sizes.append((penalties_of_all_actions(penalty_target_net, observation_tensor, next_observations_here, known_here)[0] / PENALTY).cpu().numpy())
+                    snapshot_known.append(known_here[0].cpu().numpy())
+                    snapshot_actions.append(action)
+                    snapshot_greedy.append(action_is_greedy)
+                    snapshot_finished = len(snapshot_actions) == SNAPSHOT_STEPS or terminated or truncated
             (recent_rating_stuck if observation_unchanged else recent_rating_moved).append(rating)
             if action_is_greedy:
                 recent_rating_greedy.append(rating)
@@ -826,6 +936,11 @@ def train(args, double_dqn, penalty_type):
         torch.save(critic_net.state_dict(), run_dir / "critic_net.pt")
         torch.save(penalty_net.state_dict(), run_dir / "penalty_net.pt")
         transition_table.save(run_dir / "transition_table.npz")      # so that the plots can draw the penalty of every transition the two agents made
+        # one row per recorded step; empty if no episode started in the second half of training (a very short test run)
+        np.savez_compressed(run_dir / "penalty_snapshot.npz", frames=np.array(snapshot_frames),
+                 raw_scores=np.array(snapshot_raw_scores), penalty_sizes=np.array(snapshot_penalty_sizes),
+                 known=np.array(snapshot_known), actions=np.array(snapshot_actions), greedy=np.array(snapshot_greedy),
+                 action_names=np.array(action_names(args.env_id, args.action_set, num_actions)))
         print(f"[{args.exp_name}] learned penalty: the two agents made {len(transition_table.next_observation_of)} different (state, action) pairs")
         critic_env.close()
     np.save(run_dir / "state_action_counts.npy", state_action_counts)

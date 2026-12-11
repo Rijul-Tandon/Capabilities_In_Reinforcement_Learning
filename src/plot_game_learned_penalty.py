@@ -1,6 +1,6 @@
 """Plots of the learned-penalty runs of one game, Atari (dqn_atari_learned_penalty.py, --env-id ALE/<game>-v5) or
 MinAtar (dqn_minatar_learned_penalty.py, --env-id minatar_<game>): the episodic return and episode length of every agent
-over training as the mean over seeds, and for the learned-penalty agents the network's outputs, the shares of actions
+over training as the mean over seeds, the return of every seed on its own, and for the learned-penalty agents the network's outputs, the shares of actions
 penalised and of greedy choices affected, and its loss."""
 
 import argparse
@@ -103,6 +103,38 @@ def plot_episode_curves(runs_by_agent, column, title, ylabel, path):
     plt.close(figure)
 
 
+def plot_episode_curves_per_seed(runs_by_agent, column, title, ylabel, path):
+    """One panel per seed, one curve per agent in it, of a column of episodes.csv: the curves the mean figure averages."""
+    seeds = sorted({run["seed"] for runs in runs_by_agent.values() for run in runs})
+    num_columns = min(len(seeds), 5)                        # at most 5 panels in a row: 10 seeds give 2 rows
+    num_rows = int(np.ceil(len(seeds) / num_columns))
+    # the same axes in every panel, so that the seeds can be compared by eye
+    figure, axes = plt.subplots(num_rows, num_columns, figsize=(4.5 * num_columns, 3.5 * num_rows), sharex=True, sharey=True, squeeze=False)
+    for axis in axes.flat[len(seeds):]:
+        axis.axis("off")                                    # panels left over when the seeds do not fill the last row
+    for axis, seed in zip(axes.flat, seeds):
+        for agent, runs in sorted(runs_by_agent.items()):
+            for run in runs:
+                if run["seed"] != seed:
+                    continue
+                # the "mean" over this one run is its own smoothed curve on the common step grid
+                grid, curve, _ = mean_over_seeds([run], "episode_steps", column, smooth_window=RETURN_WINDOW)
+                if curve is not None:
+                    axis.plot(grid, curve, color=AGENT_COLORS.get(agent, "#7f7f7f"), linewidth=1, label=AGENT_LABELS.get(agent, agent))
+        axis.set_title(f"seed {seed}")
+        axis.set_xlabel("Training step")
+        axis.tick_params(labelbottom=True)                  # shared x axes hide the step numbers of all rows but the last
+        axis.grid(alpha=0.3)
+    for axis in axes[:, 0]:
+        axis.set_ylabel(ylabel)
+    if axes[0, 0].get_legend_handles_labels()[0]:
+        axes[0, 0].legend(fontsize=8)
+    figure.suptitle(title)
+    figure.tight_layout()
+    figure.savefig(path, dpi=150)
+    plt.close(figure)
+
+
 def plot_penalty_curves(runs_by_agent, columns, title, ylabel, path, half_line=False):
     """One panel per learned-penalty agent, one curve per column of metrics.csv (mean over seeds)."""
     learned_agents = [agent for agent in sorted(runs_by_agent) if "learned_penalty" in agent]
@@ -147,6 +179,8 @@ def main():
 
     plot_episode_curves(runs_by_agent, "episodic_return", f"{game}: episodic return (moving average over {RETURN_WINDOW} episodes)",
                         "Episodic return", plots_dir / "episodic_return.png")
+    plot_episode_curves_per_seed(runs_by_agent, "episodic_return", f"{game}: episodic return of every seed (moving average over {RETURN_WINDOW} episodes)",
+                                 "Episodic return", plots_dir / "episodic_return_per_seed.png")
     plot_episode_curves(runs_by_agent, "episodic_length", f"{game}: episode length (moving average over {RETURN_WINDOW} episodes)",
                         "Steps per episode", plots_dir / "episode_length.png")
     # Atari: the output is rounded at 0.5 to a penalty of 0 or 1, hence the line; MinAtar: the columns hold the penalty size after the rescaling inside each state

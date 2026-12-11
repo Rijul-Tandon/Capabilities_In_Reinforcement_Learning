@@ -229,7 +229,7 @@ def rate_transitions(run_dir, num_actions, width, height, device):
     {(x, y, direction, key picked, door opened, action): (penalty size in [0, 1], the action left the state unchanged)}."""
     table = TransitionTable.load(run_dir / "transition_table.npz", num_actions)
     observation_dim = next(iter(table.next_observation_of.values())).shape[0]
-    penalty_net = TransitionPenaltyNetwork(observation_dim, HIDDEN_SIZE).to(device)
+    penalty_net = TransitionPenaltyNetwork(observation_dim, num_actions, HIDDEN_SIZE).to(device)
     penalty_net.load_state_dict(torch.load(run_dir / "penalty_net.pt", map_location=device, weights_only=True))
     penalty_net.eval()
     ratings = {}

@@ -1,4 +1,4 @@
-"""Training curves of all agents on one environment: episodic return, goal-reach rate and TD loss, per seed and as
+"""Training curves of all agents on one environment: episodic return and goal-reach rate, per seed and as
 the mean over seeds.  The other modes (--decay-comparison,
 --combine-all-runs, --mean-reward-only, --per-seed-mean-reward-only) are described in the argument help."""
 
@@ -36,10 +36,7 @@ METRICS = {
     "episodic_return": ("Episodic Return (original reward)", "Episodic Return", None, "episodic_return"),
     "shaped_episodic_return": ("Shaped Episodic Return (what the agent is trained on)", "Shaped Episodic Return", None, "shaped_return"),
     "goal_reached":    ("Goal Reach Rate", "Goal Success Rate", (-0.05, 1.05), "goal_reach"),
-    "td_loss":         ("TD Loss", "TD Loss", None, "td_loss"),
 }
-# td_loss is a column of metrics.csv; all other metrics are columns of episodes.csv.
-STEP_METRICS = ["td_loss"]
 
 
 def load_runs(results_dir, env_id, exp_name_contains):
@@ -66,12 +63,9 @@ def load_runs(results_dir, env_id, exp_name_contains):
         except (ValueError, TypeError):
             seed = 1
 
-        # A run: its seed and total_timesteps, and the logged columns as lists.
-        # episode_steps, episodic_return, shaped_episodic_return, goal_reached come from episodes.csv;
-        # metric_steps and td_loss come from metrics.csv.
+        # A run: its seed and total_timesteps, and the columns of episodes.csv as lists
         run = {"seed": seed, "total_timesteps": config.get("total_timesteps", 200000),
-               "episode_steps": [], "episodic_return": [], "shaped_episodic_return": [], "goal_reached": [],
-               "metric_steps": [], "td_loss": []}
+               "episode_steps": [], "episodic_return": [], "shaped_episodic_return": [], "goal_reached": []}
 
         with open(run_dir / "episodes.csv", "r", encoding="utf-8") as episode_file:
             for row in csv.DictReader(episode_file):
@@ -90,23 +84,6 @@ def load_runs(results_dir, env_id, exp_name_contains):
                     run["shaped_episodic_return"].append(float(row["shaped_episodic_return"]))
         if not run["episode_steps"]:
             continue
-
-        if (run_dir / "metrics.csv").exists():
-            with open(run_dir / "metrics.csv", "r", encoding="utf-8") as metric_file:
-                for row in csv.DictReader(metric_file):
-                    if not row.get("global_step"):
-                        continue
-                    try:
-                        step = int(float(row["global_step"]))
-                    except ValueError:
-                        continue
-                    run["metric_steps"].append(step)
-                    for metric in STEP_METRICS:
-                        # NaN where the row has no value for this column
-                        try:
-                            run[metric].append(float(row.get(metric, "nan")))
-                        except (ValueError, TypeError):
-                            run[metric].append(float("nan"))
 
         # run folders are read in sorted order, so a later run of the same experiment and seed replaces the earlier one
         runs_by_exp_and_seed.setdefault(exp_name, {})[seed] = run
@@ -179,8 +156,8 @@ def plot_metric(runs_by_exp, env_id, output_path, rolling_window, metric, title_
     title, y_label, y_limits, _ = METRICS[metric]
     if mean_over_seeds:
         title = f"Mean {title}"
-    # np.isfinite: a run that does not log a metrics.csv column has only NaN in run[metric]
-    if not any(np.isfinite(run[metric]).any() for runs in runs_by_exp.values() for run in runs):
+    # run[metric] is an empty list for a run whose episodes.csv has no such column (e.g. no shaped return in old logs)
+    if not any(run[metric] for runs in runs_by_exp.values() for run in runs):
         return      # no run has logged this metric
     fig, ax = plt.subplots(figsize=(6.5, 4.2), dpi=300)
     total_timesteps = 200000        # right end of the x-axis; replaced by the value of the runs that are drawn
@@ -197,14 +174,8 @@ def plot_metric(runs_by_exp, env_id, output_path, rolling_window, metric, title_
         if not mean_over_seeds:
             # One curve per run: the rolling mean, with a band of +- half the rolling standard deviation
             for run_number, run in enumerate(runs):
-                if metric in STEP_METRICS:
-                    # keep only the rows that hold a value: one NaN row (logged before the first gradient step)
-                    # would turn the rolling mean of the next rolling_window rows into NaN
-                    has_value = np.isfinite(run[metric])
-                    steps, values = np.array(run["metric_steps"])[has_value], np.array(run[metric])[has_value]
-                else:
-                    steps, values = run["episode_steps"], run[metric]
-                if not np.isfinite(values).any():      # an empty list, or only NaN: this agent does not log the metric
+                steps, values = run["episode_steps"], run[metric]
+                if not values:      # an empty list: this run does not log the metric
                     continue
                 rolling_mean = rolling(values, rolling_window, np.mean)
                 rolling_std = rolling(values, rolling_window, np.std)
@@ -219,15 +190,10 @@ def plot_metric(runs_by_exp, env_id, output_path, rolling_window, metric, title_
             last_step = 0
             for run in runs:
                 total_timesteps = run["total_timesteps"]
-                if metric in STEP_METRICS:
-                    has_value = np.isfinite(run[metric])        # the loss is NaN until the first gradient step
-                    steps = np.array(run["metric_steps"])[has_value]
-                    values = rolling(np.array(run[metric])[has_value], rolling_window, np.mean)
-                elif not run[metric]:
+                if not run[metric]:
                     continue
-                else:
-                    steps = np.array(run["episode_steps"])
-                    values = rolling(run[metric], rolling_window, np.mean)
+                steps = np.array(run["episode_steps"])
+                values = rolling(run[metric], rolling_window, np.mean)
                 if len(steps) > 0:
                     run_curves.append((steps, values))
                     last_step = max(last_step, steps[-1])
@@ -247,8 +213,6 @@ def plot_metric(runs_by_exp, env_id, output_path, rolling_window, metric, title_
                 lower, upper = mean_curve - std_curve, mean_curve + std_curve
                 if metric == "goal_reached":        # a rate stays within [0, 1]
                     lower, upper = np.clip(lower, 0, 1), np.clip(upper, 0, 1)
-                elif metric == "td_loss":       # a squared error is never negative
-                    lower = np.maximum(0, lower)
                 ax.fill_between(common_steps, lower, upper, color=color, alpha=0.15)
 
     ax.set_xlim(0, total_timesteps)

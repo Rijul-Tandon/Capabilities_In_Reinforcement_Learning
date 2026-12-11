@@ -6,7 +6,7 @@ name: Run Learned-Penalty Experiments (MiniGrid, 200k Steps)
 #   ddqn_reward_shaping:  the manual penalty PENALTY (-1) is added to the reward whenever the observation does not change
 #   ddqn_learned_penalty: two agents side by side.  A critic is a complete baseline agent in its own copy of the
 #                         environment (own actions, own replay buffer, original reward).  A penalty network reads a
-#                         transition as [s, s', s - s', s' - s] and gives it a score; inside each state the scores
+#                         transition as [s, s', s - s', s' - s] with its action and gives it a score; inside each state the scores
 #                         are rescaled so that the action with the smallest score gets penalty 0 and the one with
 #                         the largest gets -1 (never all 0, never all -1, never all the same).  An actor, the agent
 #                         that is evaluated, is trained on the reward plus that penalty from its own replay buffer.
@@ -161,6 +161,9 @@ jobs:
             # The learned penalty over training: its value for the transitions that change nothing, the moving ones and
             # those chosen greedily, its loss, the penalty maps on the grid; stuck rate and episode length of all agents
             python src/plot_learned_penalty.py --env-id $env --plots-dir "${PLOTS_DIR}/learned_penalty"
+            # One snapshot from the middle of training, lowest seed: the penalty network's raw scores for all actions
+            # in consecutive steps of one episode, and the penalties after the rescaling inside each state
+            python src/plot_penalty_snapshot.py --env-id $env --plots-dir "${PLOTS_DIR}/learned_penalty"
           done
 
       - name: Commit and Push Plots
