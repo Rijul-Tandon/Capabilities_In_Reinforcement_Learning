@@ -85,6 +85,7 @@ Actions are restricted per environment using `MiniGridActionSubsetWrapper` to pr
 
 - **Empty:** Only actions 0, 1, 2 (navigation only)
 - **DoorKey:** Actions 0, 1, 2, 3, 5 (navigation + interaction)
+- `--action-set full` gives all 7 in any environment; `--action-set doorkey` gives DoorKey's 5 in any environment (used by the transfer-learning workflow, where Empty and DoorKey must have the same actions)
 
 ---
 
@@ -293,6 +294,82 @@ are its inputs; 1M steps fit a GitHub job).
 
 ---
 
+## Transfer Learning
+
+The workflow **Run Transfer Learning Experiments** (`run_transfer_learning.yml`) asks whether an agent learns a new
+layout faster, or more stably, when it starts from the networks of a run on another layout, and whether that helps
+the two penalty agents more than the baseline. With `--fixed-layout` a seed is a layout (the map and the agent's
+start cell), so "seed k → seed k+1" is a move to a layout the agent has not seen.
+
+1. **Scratch.** Every agent is trained from scratch on Empty and on DoorKey, seeds 1 … N+1.
+2. **Transfer.** Every agent is trained on seed k+1 of a target environment, started from its own scratch run on
+   seed k of a source environment (`--load-model`), for k = 1 … N and the four combinations DoorKey → DoorKey,
+   Empty → Empty (another layout of the same environment), DoorKey → Empty and Empty → DoorKey (the other
+   environment).
+3. **Plot.** `plot_transfer_learning.py` compares each transferred run with the scratch run of the same agent on the
+   same target seed.
+
+| Agent | What the transferred run starts from |
+|---|---|
+| Baseline DDQN | the Q-network |
+| RS-DDQN | the Q-network; the manual penalty is a rule, so it applies in the target as it is |
+| LP-DDQN | the actor's Q-network, the critic and the penalty network. The actor's reward carries the source's penalties from the first step (the first quarter of training is otherwise penalty-free); the penalty network is trained on the target from 25% of training on, as usual |
+
+A network can only be moved between environments with the same actions, and Empty needs 3 and DoorKey 5. Both
+environments therefore get the same ones, chosen by the `action_set` input: `doorkey` (default), the 5 actions of
+DoorKey, of which `pickup` and `toggle` do nothing in Empty; or `full`, all 7 MiniGrid actions. In a local check on
+DoorKey 6×6 with all 7 actions the reward-shaped agent never reached the goal from scratch on 2 of 5 layouts (the
+baseline did on all 5), while with the 5 actions all three agents did on the layout tried; a transfer from a run
+that failed says nothing about transfer. A transferred run starts at epsilon 0.3 instead of 1.0
+and takes its first update after 10 steps instead of 2,000. It therefore explores less than a scratch run from the
+start, for every agent alike: the gap between an agent's transferred and scratch curve is partly this, and the
+comparison that isolates the penalties is between the transferred curves of the three agents. Inputs: `grid_size`,
+`num_seed_pairs` (N; 1 = only seed 1 → seed 2) and `action_set`.
+
+---
+
+## Curriculum Learning
+
+The workflow **Run Curriculum Learning Experiments** (`run_curriculum_learning.yml`) asks whether an agent learns the
+20×20 grid better when the goal first lies near the agent's start and is moved away in steps than when it is trained
+on the grid as it is. The training steps of a 20×20 run are split over four stages on the same 20×20 grid, every
+stage starting from the networks of the stage before (`--load-model`, as in [Transfer Learning](#transfer-learning)):
+
+| Stage | Goal | Starts from | Steps (default) |
+|---|---|---|---|
+| 1 | at 25 % of the way | scratch | 500,000 |
+| 2 | at 50 % of the way | the networks of stage 1 | 500,000 |
+| 3 | at 75 % of the way | the networks of stage 2 | 500,000 |
+| 4 | in its own cell | the networks of stage 3 | 500,000 |
+| reference | in its own cell | scratch | 2,000,000 (the four stages together) |
+
+**Where the goal is put.** "The way" is a shortest path from the agent's start to the goal's own cell (the cell next
+to the bottom-right corner), counted in cells; in DoorKey it leads through the door. With
+`--goal-distance-fraction F` the goal is moved to the cell at the share F of that path (`GoalDistanceWrapper` in
+`src/dqn_common.py`), or to the next free cell of the path if that one holds the key or the door. Nothing else
+changes: walls, door, key, the agent's start, the step limit, the reward and the length of the observation are those
+of the plain run, so one network fits all stages, and with `--fixed-layout` a seed is one layout in all four stages
+and in the reference. In DoorKey the first goals lie in the agent's own room, where neither the key nor the door is
+needed; they come in at the stage whose goal lies behind the door, which depends on the layout. For seed 1 of DoorKey
+20×20 the path has 45 cells and the goals of the four stages lie 11, 22, 34 and 45 cells from the start, the first in
+the agent's room and the other three behind the door; for seed 2 (31 cells) the goal is behind the door from stage 3.
+
+A stage keeps of the stage before what a transferred run keeps (the table above): the Q-network; for the learned
+penalty also the critic and the penalty network, whose penalties the actor's reward carries from the first step of
+the stage. Stages 2 to 4 start at epsilon 0.3 instead of 1.0 and with an empty replay buffer; in every stage epsilon
+decays over 80 % of the stage to 0.1, the settings of a 20×20 grid.
+
+Inputs: `environment` (DoorKey or Empty), `stage_timesteps` (the steps of the four stages, default
+`500000,500000,500000,500000`; their sum is the length of the reference) and `num_seeds`. Every stage is a GitHub job
+of its own with the 6-hour limit of a job; a stage that is stopped by it saves no networks, so the later stages of
+that agent and seed fail. Measured locally on one CPU thread on 20×20, the learned-penalty agent takes 10 to 15 ms
+per step outside the penalty network's turns and about 40 ms inside them: a 500,000-step stage of that agent takes
+about 3 hours, and its 2,000,000-step reference about 11, so that reference is stopped near half of its steps and
+its curve ends there. A stage waits for all runs of the stage before, so the whole workflow takes about four times
+the learned-penalty agent's stage.
+
+---
+
 ## Project Structure
 
 ```
@@ -316,12 +393,16 @@ Capabilities_In_Reinforcement_Learning/
 │   ├── plot_learned_penalty.py   # The learned penalty over training (stuck, moving and greedily chosen transitions, its loss), penalty maps on the grid; stuck rate and episode length of every agent
 │   ├── plot_game_learned_penalty.py # Atari and MinAtar: return and episode length of every agent, the return of every seed; the penalty network's outputs, shares and loss
 │   ├── plot_penalty_snapshot.py  # MiniGrid and MinAtar: one snapshot from the middle of training, states of one episode drawn on the grid, each with the penalty of every action
+│   ├── plot_transfer_learning.py # Transfer learning: every agent on a target layout, started from a run on another layout against started from scratch
+│   ├── plot_curriculum_learning.py # Curriculum learning: every agent over the four goal distances against trained from scratch
 │   ├── statistical_analysis.py   # Paired Wilcoxon test: reward shaping vs baseline across seeds
 │   └── architecture_diagram.py   # Draws the architecture figure of the VQ-VAE agent
 ├── .github/workflows/
 │   ├── run_experiments.yml       # Baseline vs reward shaping on both envs
 │   ├── run_learned_penalty_experiments.yml   # Baseline vs manual penalty vs learned penalty
 │   ├── run_large_minigrid_experiments.yml    # The same three agents on DoorKey NxN, PutNextLocal, UnlockPickup, Maze 4 / 9 Rooms of a chosen size
+│   ├── run_transfer_learning.yml             # Transfer learning: the three agents moved to another seed of the same or of the other environment (Empty, DoorKey)
+│   ├── run_curriculum_learning.yml           # Curriculum learning: the three agents on 20x20 with the goal moved away from the start in four stages, against from scratch
 │   ├── run_q_value_visualization.yml         # Visualizing Q values: baseline vs reward shaping
 │   ├── run_atari_learned_penalty.yml         # Atari: baseline vs learned penalty on raw frames and/or VQ-VAE codes
 │   └── run_minatar_learned_penalty.yml       # MinAtar: baseline vs learned penalty
@@ -340,6 +421,8 @@ Capabilities_In_Reinforcement_Learning/
     │   ├── visualizing_q_values_learned_penalty/   # Q-value heatmaps: baseline vs learned penalty (the actor)
     │   ├── action_freq/          # Irrelevant-action report
     │   └── learned_penalty/      # The learned penalty over training and on the grid (penalty maps); stuck rate and episode length of every agent
+    ├── plots_transfer_learning_<grid>_<action set>_actions_<timestamp>/       # Transfer learning: transferred against from scratch, per agent and kind of transfer
+    ├── plots_curriculum_learning_<environment>_<timestamp>/                   # Curriculum learning: the four stages against the run from scratch, per agent
     ├── plots_atari_learned_penalty_<game>_<timestamp>/   # Atari: return, episode length, penalty outputs, shares and loss
     └── plots_minatar_learned_penalty_<game>_<timestamp>/ # MinAtar: the same figures
 ```
@@ -378,6 +461,8 @@ of seeds. The workflow trains its agents in parallel, draws the plots and commit
 | Visualizing Q Values | Double DQN baseline, reward shaping | Q-value heatmaps |
 | Run Atari Learned-Penalty Experiments | Double DQN baseline (18 actions), learned penalty on raw frames and/or VQ-VAE codes | the learned penalty on one Atari game; inputs: game, state space, seeds, steps (jobs stop after 6 hours; long runs go to `hpc/ozstar/`) |
 | Run MinAtar Learned-Penalty Experiments | Double DQN baseline, learned penalty | the learned penalty on one MinAtar game without a VQ-VAE; inputs: game, seeds, steps (1M by default) |
+| Run Transfer Learning Experiments | Double DQN baseline, reward shaping, learned penalty, each from scratch and from its run on another layout | whether a trained agent learns another seed of Empty or DoorKey, or the other environment, faster and more stably; inputs: grid size, number of seed pairs, action set |
+| Run Curriculum Learning Experiments | Double DQN baseline, reward shaping, learned penalty, each on 20×20 with the goal at 25 %, 50 %, 75 % and 100 % of the way from the agent's start one after the other, and on 20×20 from scratch | whether the steps of a 20×20 run are better spent on a curriculum that moves the goal away from the start; inputs: environment, steps of the four stages, number of seeds |
 
 ### Locally
 
@@ -388,6 +473,13 @@ Training length and, for the DQN agents, exploration are set by the grid size in
 python src/ddqn_baseline.py --env-id MiniGrid-DoorKey-6x6-v0 --seed 1 --fixed-layout
 python src/ddqn_reward_shaping.py --env-id MiniGrid-DoorKey-6x6-v0 --seed 1 --fixed-layout
 python src/ddqn_learned_penalty.py --env-id MiniGrid-DoorKey-6x6-v0 --seed 1 --fixed-layout
+
+# Transfer learning: the same agent on another layout (seed 2), started from the networks of its seed-1 run
+python src/ddqn_learned_penalty.py --env-id MiniGrid-DoorKey-6x6-v0 --seed 2 --fixed-layout --exp-name ddqn_learned_penalty_from_DoorKey --load-model "results/<folder of the seed-1 run>/q_net.pt"
+
+# Curriculum learning: the goal a quarter of the way from the agent's start, then half of the way from the networks of that run
+python src/ddqn_baseline.py --env-id MiniGrid-DoorKey-20x20-v0 --seed 1 --fixed-layout --total-timesteps 500000 --goal-distance-fraction 0.25 --exp-name ddqn_baseline_curriculum_stage1
+python src/ddqn_baseline.py --env-id MiniGrid-DoorKey-20x20-v0 --seed 1 --fixed-layout --total-timesteps 500000 --goal-distance-fraction 0.5 --exp-name ddqn_baseline_curriculum_stage2 --load-model "results/<folder of the stage-1 run>/q_net.pt"
 
 # Training curves
 python src/plot_comparison.py --env-id MiniGrid-DoorKey-6x6-v0
@@ -436,6 +528,22 @@ Paths are relative to the run folder `plots/plots_learned_penalty_<env>_<grid>_<
 - `learned_penalty/<env>_penalty_snapshot_seed<k>.png` — one snapshot from the middle of training, for the lowest seed only: up to 8 different states of the first episode the actor starts in the second half of training, each drawn as a picture of the grid (MinAtar: the observation, one colour per object) with one bar per action under it: the penalty size after the rescaling inside the state, with the raw score of the penalty network written beside it. The action the actor took is marked in blue (`(random)` in the title when it was not the greedy one); `not tried yet` is an action whose next state was not known yet.
 - `visualizing_q_values_learned_penalty/q_values/...` — `max_a Q(s, a)` of the baseline and the learned-penalty agent for every free cell and facing direction, with the argmax action written in the cell.
 - `reward_comparison/<env>_test_seed<k>_q_values.png` — visited cells and actions of evaluation episodes.
+
+### Transfer-Learning Plots
+In `plots/plots_transfer_learning_<grid>_<action set>_actions_<timestamp>/`, one panel per kind of transfer (DoorKey → DoorKey,
+Empty → Empty, DoorKey → Empty, Empty → DoorKey), mean over the seed pairs:
+- `transfer_goal_rate.png`, `transfer_episodic_return.png` — goal rate and original return on the target over training, per agent: transferred (solid) and from scratch on the same target seeds (dashed).
+- `transfer_gain.png` — per kind of transfer and agent, transferred against from scratch: the difference in the mean goal rate over training (the area under the goal-rate curve), and the steps saved until the goal rate first reaches 0.9 (a run that never reaches it counts as the whole training length). One dot per seed pair.
+- `transfer_learned_penalty.png` — the penalty size the learned-penalty agent's network gives the transitions that change nothing and the moving ones, on the target: transferred against from scratch. If the network brought from the source rates the two kinds apart from step 0, the learned penalty itself has transferred.
+- `transfer_summary.csv` — one row per run: the goal rate in the first tenth of training (the head start), the mean goal rate over training, the steps until the goal rate first reaches 0.9, the goal rate of all episodes after that (below 0.9: the agent lost the goal again), and the goal rate in the last quarter.
+
+### Curriculum-Learning Plots
+In `plots/plots_curriculum_learning_<environment>_<timestamp>/`, over all training steps (the four stages one after
+the other, their starts marked by dotted lines), mean over the seeds:
+- `curriculum_goal_rate.png`, `curriculum_episodic_return.png` — one panel per agent: goal rate and original return of the curriculum (in every stage for the goal of that stage) and of the run from scratch (grey, dashed). Only the last stage has the goal of the reference.
+- `curriculum_target_goal.png` — the goal rate with the goal in its own cell only, all agents in one panel: the last stage of the curriculum (solid) and the run from scratch (dashed).
+- `curriculum_learned_penalty.png` — the penalty size the learned-penalty agent's network gives the transitions that change nothing and the moving ones, over the stages and from scratch: whether the network carried from stage to stage still separates the two kinds.
+- `curriculum_summary.csv` — one row per run (agent, seed, stage or reference, goal distance): steps, last logged step (far below the steps: the run was stopped by the time limit), number of episodes, goal rate of all episodes and of those in the last quarter of the run.
 
 ### Atari and MinAtar Learned-Penalty Plots
 In `plots/plots_atari_learned_penalty_<game>_<timestamp>/` or `plots/plots_minatar_learned_penalty_<game>_<timestamp>/`,

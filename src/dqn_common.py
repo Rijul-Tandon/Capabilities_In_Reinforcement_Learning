@@ -83,6 +83,9 @@ PENALTY = -1.0
 #                                  One turn is all the data the actor has when its next turn starts: its buffer
 #                                  holds at most the steps since its penalties last changed.
 #   .. 1                           the actor's turn goes on to the end
+# Transfer learning (--load-model): actor, critic and penalty network start from those of the source run, and the
+# actor's reward carries the source run's penalties already in the warm-up, unchanged; the penalty network is trained
+# on the new environment from the first turn on, as above.
 PENALTY_START_FRACTION = 0.25
 PENALTY_END_FRACTION = 0.75
 PENALTY_TURN_STEPS = 5000           # 500 gradient steps per turn (TRAIN_FREQUENCY 10)
@@ -106,12 +109,20 @@ def parse_args(default_exp_name):
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--total-timesteps", type=int, default=None)   # only for short test runs; otherwise set by the grid size below
     parser.add_argument("--results-dir", type=str, default="results")
-    parser.add_argument("--load-model", type=str, default="")   # saved q_net.pt of the same kind of agent to start from; empty = train from scratch
+    # Transfer learning: q_net.pt in the folder of a finished run of the same kind of agent, on an environment with
+    # the same grid size and action set.  The run starts from that network (the learned-penalty agent also from the
+    # critic and the penalty network in the same folder).  Empty = train from scratch.
+    parser.add_argument("--load-model", type=str, default="")
 
     # Environment
     parser.add_argument("--fixed-layout", action="store_true")   # reset with the same seed every episode, so the map never changes
     parser.add_argument("--max-steps", type=int, default=-1)     # step limit of an episode; -1 keeps MiniGrid's own limit
-    parser.add_argument("--action-set", choices=["task", "full"], default="task")   # task: only the actions the task needs; full: all 7
+    # task: only the actions the task needs; full: all 7; doorkey: DoorKey's 5 actions in any environment (transfer learning)
+    parser.add_argument("--action-set", choices=["task", "full", "doorkey"], default="task")
+    # Curriculum learning: the goal is moved towards the agent's start, to the cell at this share of the shortest
+    # path from the start to the goal's own cell (GoalDistanceWrapper): 0.25 = a quarter of the way.  A curriculum is
+    # a chain of runs with a growing share, each started from the one before with --load-model.  1.0 = the goal where it is.
+    parser.add_argument("--goal-distance-fraction", type=float, default=1.0)
 
     args = parser.parse_args()
 
@@ -207,6 +218,10 @@ def minigrid_action_map(env_id, action_set):
     """MiniGrid action indices the agent may use, or None for all 7."""
     if action_set == "full":
         return None
+    if action_set == "doorkey":
+        # DoorKey's task actions in any environment, so that a network trained on Empty fits DoorKey and the other
+        # way round (run_transfer_learning.yml); in Empty, pickup and toggle are then two useless actions
+        return [0, 1, 2, 3, 5]
     # "task": only the actions the environment needs, so the agent does not spend exploration on useless ones
     # (e.g. "drop" when there is nothing to drop).  The numbers are positions in MINIGRID_ACTION_NAMES.
     if "Empty" in env_id:
@@ -253,6 +268,65 @@ class MarkovianStepPenaltyWrapper(gym.RewardWrapper):
         return -0.01
 
 
+class GoalDistanceWrapper(gym.Wrapper):
+    """Moves the goal of Empty / DoorKey towards the agent's start, to a cell on the shortest path between the two."""
+
+    def __init__(self, env, distance_fraction):
+        super().__init__(env)
+        self.distance_fraction = distance_fraction      # share of the path from the start at which the goal is put
+        self.has_reported = False                       # True once the new goal cell has been printed
+
+    def reset(self, **kwargs):
+        _, info = self.env.reset(**kwargs)
+        grid_env = self.env.unwrapped
+        grid = grid_env.grid
+        start_cell = (int(grid_env.agent_pos[0]), int(grid_env.agent_pos[1]))
+        goal_cell = None                                # the goal's own cell: (width - 2, height - 2) in Empty and DoorKey
+        for x in range(grid_env.width):
+            for y in range(grid_env.height):
+                cell_object = grid.get(x, y)
+                if cell_object is not None and cell_object.type == "goal":
+                    goal_cell = (x, y)
+        if goal_cell is None:
+            raise ValueError("--goal-distance-fraction needs an environment with a goal cell (Empty or DoorKey)")
+
+        # Breadth-first search from the start over every cell that is not a wall.  The door and the key's cell count
+        # as free, because the agent gets through them.  previous_cell[cell] = the cell from which it was first
+        # reached, so following it back from the goal gives a shortest path.
+        previous_cell = {start_cell: None}
+        cells_to_visit = deque([start_cell])
+        while cells_to_visit:
+            x, y = cells_to_visit.popleft()
+            for neighbour in [(x + 1, y), (x, y + 1), (x - 1, y), (x, y - 1)]:
+                neighbour_object = grid.get(neighbour[0], neighbour[1])
+                is_wall = neighbour_object is not None and neighbour_object.type == "wall"
+                if neighbour not in previous_cell and not is_wall:
+                    previous_cell[neighbour] = (x, y)
+                    cells_to_visit.append(neighbour)
+        path = [goal_cell]                              # built from the goal back to the start, then turned round
+        while path[-1] != start_cell:
+            path.append(previous_cell[path[-1]])
+        path.reverse()
+        full_distance = len(path) - 1                   # cells between the start and the goal's own cell
+
+        # The new goal cell: at the wanted share of the path, at least one cell from the start, and further along the
+        # path while the cell holds the key or the door (path[full_distance] is the goal's own cell, where this ends)
+        new_distance = max(1, int(round(self.distance_fraction * full_distance)))
+        while path[new_distance] != goal_cell and grid.get(path[new_distance][0], path[new_distance][1]) is not None:
+            new_distance += 1
+        new_goal_cell = path[new_distance]
+        if new_goal_cell != goal_cell:
+            goal = grid.get(goal_cell[0], goal_cell[1])
+            grid.set(goal_cell[0], goal_cell[1], None)
+            grid_env.put_obj(goal, new_goal_cell[0], new_goal_cell[1])
+        if not self.has_reported:
+            print(f"[goal distance] goal moved from {goal_cell} to {new_goal_cell}: {new_distance} of the {full_distance} cells "
+                  f"between the agent's start {start_cell} and the goal")
+            self.has_reported = True
+        # the observation returned by the reset above was made before the goal was moved
+        return grid_env.gen_obs(), info
+
+
 class FlatImageAndDirectionWrapper(gym.ObservationWrapper):
     """Turns the (width, height, 3) grid image into one flat vector in [0, 1] and appends the agent's direction."""
 
@@ -273,13 +347,16 @@ class FlatImageAndDirectionWrapper(gym.ObservationWrapper):
         return np.concatenate([image.flatten(), direction_one_hot])
 
 
-def make_env(env_id, seed, action_set, max_steps=-1):
-    """The MiniGrid environment with all wrappers.  max_steps <= 0 keeps MiniGrid's own episode step limit."""
+def make_env(env_id, seed, action_set, max_steps=-1, goal_distance_fraction=1.0):
+    """The MiniGrid environment with all wrappers.  max_steps <= 0 keeps MiniGrid's own episode step limit;
+    goal_distance_fraction < 1 moves the goal that share of the way from the agent's start (--goal-distance-fraction)."""
     register_env(env_id)
     if max_steps is not None and max_steps > 0:
         env = gym.make(env_id, max_steps=max_steps)
     else:
         env = gym.make(env_id)
+    if goal_distance_fraction < 1.0:
+        env = GoalDistanceWrapper(env, goal_distance_fraction)      # curriculum learning: the goal nearer to the start
     env = MarkovianStepPenaltyWrapper(env)
     action_map = minigrid_action_map(env_id, action_set)
     if action_map is not None:
@@ -563,7 +640,7 @@ def train(args, double_dqn, penalty_type):
     metric_writer.writeheader()
 
     # ---- environment ----
-    env = make_env(args.env_id, args.seed, args.action_set, args.max_steps)
+    env = make_env(args.env_id, args.seed, args.action_set, args.max_steps, args.goal_distance_fraction)
     observation, _ = env.reset(seed=args.seed)
     observation_shape = env.observation_space.shape
     observation_dim = int(np.prod(observation_shape))
@@ -596,7 +673,7 @@ def train(args, double_dqn, penalty_type):
     if learned_penalty:
         # The critic is a baseline agent of its own: its own environment, Q-network (own random weights) and replay
         # buffer.  Nothing of the actor reaches it, so a wrong penalty cannot damage it.
-        critic_env = make_env(args.env_id, args.seed, args.action_set, args.max_steps)
+        critic_env = make_env(args.env_id, args.seed, args.action_set, args.max_steps, args.goal_distance_fraction)
         critic_env.action_space.seed(args.seed + 1)     # another seed than the actor's, or its random actions would repeat the actor's one for one
         critic_observation, _ = critic_env.reset(seed=args.seed)        # the same first map as the actor's
         critic_net = QNetwork(observation_dim, num_actions, HIDDEN_SIZE).to(device)
@@ -609,6 +686,12 @@ def train(args, double_dqn, penalty_type):
         # (a snapshot of penalty_net taken when that turn starts; the two are equal throughout the actor's turn)
         penalty_net = TransitionPenaltyNetwork(observation_dim, num_actions, HIDDEN_SIZE).to(device)
         penalty_target_net = TransitionPenaltyNetwork(observation_dim, num_actions, HIDDEN_SIZE).to(device)
+        if args.load_model:
+            # Transfer learning: the critic and the penalty network of the source run lie next to its q_net.pt
+            source_run_dir = Path(args.load_model).parent
+            critic_net.load_state_dict(torch.load(source_run_dir / "critic_net.pt", map_location=device))
+            critic_target_net.load_state_dict(critic_net.state_dict())
+            penalty_net.load_state_dict(torch.load(source_run_dir / "penalty_net.pt", map_location=device))
         penalty_target_net.load_state_dict(penalty_net.state_dict())
         penalty_optimizer = torch.optim.Adam(penalty_net.parameters(), lr=LEARNING_RATE)       # the Q-networks' learning rate
         transition_table = TransitionTable(num_actions)     # filled by the transitions of both agents
@@ -617,7 +700,8 @@ def train(args, double_dqn, penalty_type):
         previous_phase = "warm-up"                                              # phase of the previous step (see the loop)
         print(f"[{args.exp_name}] learned penalty: MLP with {4 * observation_dim + num_actions} inputs ([s, s', s - s', s' - s] of observations of {observation_dim} values, and the one-hot action), "
               f"two hidden layers of {HIDDEN_SIZE} units and 1 output, the score; in each state the smallest score gets penalty 0, the largest {PENALTY}.  "
-              f"No penalty until step {penalty_start_step:.0f}, then turns of {PENALTY_TURN_STEPS} steps until step {penalty_end_step:.0f}")
+              f"{'The penalties of the loaded network' if args.load_model else 'No penalty'} until step {penalty_start_step:.0f}, "
+              f"then turns of {PENALTY_TURN_STEPS} steps until step {penalty_end_step:.0f}")
         last_penalty_loss = float("nan")            # loss of the last gradient step of the penalty network, for metrics.csv
         last_critic_td_loss = float("nan")          # TD loss and mean Q(s, a) of the critic's last step
         last_critic_mean_q = 0.0
@@ -740,9 +824,10 @@ def train(args, double_dqn, penalty_type):
                 next_observations_here = torch.tensor(next_observations_here, device=device)            # (1, num_actions, observation_dim)
                 known_here = torch.tensor(known_here, device=device)                                    # (1, num_actions)
                 # The penalty of this transition, stored with it: that of the snapshot taken when the actor's turn
-                # started (it stays the same through the penalty turn that follows); none in the warm-up
+                # started (it stays the same through the penalty turn that follows).  None in the warm-up, unless the
+                # penalty network was loaded (transfer learning): then penalty_target_net holds the source run's penalties
                 penalty = 0.0
-                if phase != "warm-up":
+                if phase != "warm-up" or args.load_model:
                     penalty = float(penalties_of_all_actions(penalty_target_net, observation_tensor, next_observations_here, known_here)[0, action].item())
                 # the penalty size (0 to 1) the network in training gives this transition, for the metrics
                 rating = float(penalties_of_all_actions(penalty_net, observation_tensor, next_observations_here, known_here)[0, action].item() / PENALTY)

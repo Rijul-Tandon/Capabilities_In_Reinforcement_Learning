@@ -1,0 +1,233 @@
+name: Run Transfer Learning Experiments (MiniGrid)
+
+# Does an agent learn a new layout faster, or more stably, when it starts from the networks of a run on another
+# layout?  And does that help the penalty agents more than the baseline?  Three Double DQN agents (ddqn_baseline,
+# ddqn_reward_shaping, ddqn_learned_penalty; see run_learned_penalty_experiments.yml) on Empty and DoorKey:
+#   scratch    every agent trained from scratch on both environments, seeds 1 .. N+1
+#   transfer   every agent trained on seed k+1 of a target environment, started from its own scratch run on seed k of
+#              a source environment (--load-model), for k = 1 .. N and the four (source -> target) combinations
+#                DoorKey -> DoorKey,  Empty -> Empty      another layout of the same environment
+#                DoorKey -> Empty,    Empty -> DoorKey    the other environment
+#   plot       the transferred run against the scratch run of the same agent on the same target seed
+# Every run uses --fixed-layout, so a seed IS a layout (the map and the agent's start cell).  A network can only be
+# moved between environments that have the same actions, so both environments get the same ones (action_set):
+# "doorkey" = the 5 actions of DoorKey (left, right, forward, pickup, toggle; in Empty the last two are useless), or
+# "full" = all 7 MiniGrid actions.
+# What is moved: the Q-network; for the learned penalty also the critic and the penalty network, whose penalties the
+# actor's reward then carries from the first step.  A transferred run starts with epsilon 0.3 instead of 1.0
+# (src/dqn_common.py).
+
+on:
+  workflow_dispatch:  # Trigger manually from GitHub UI or `gh workflow run`
+    inputs:
+      grid_size:
+        description: 'Grid size of both environments'
+        required: false
+        default: '6x6'
+        type: choice
+        options:
+          - 6x6
+          - 8x8
+          - 10x10
+      num_seed_pairs:
+        description: 'Number N of (source seed k -> target seed k+1) pairs, 1 to 9; 1 = only seed 1 -> seed 2'
+        required: false
+        default: '3'
+      action_set:
+        description: 'Actions in BOTH environments: doorkey = the 5 actions of DoorKey, full = all 7 MiniGrid actions'
+        required: false
+        default: 'doorkey'
+        type: choice
+        options:
+          - doorkey
+          - full
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  seeds:
+    # Turns num_seed_pairs into the source seeds [1, ..., N] and the seeds trained from scratch [1, ..., N+1].
+    name: Resolve seed lists
+    runs-on: ubuntu-latest
+    outputs:
+      source_seeds: ${{ steps.resolve.outputs.source_seeds }}
+      scratch_seeds: ${{ steps.resolve.outputs.scratch_seeds }}
+    steps:
+      - id: resolve
+        run: |
+          N="${{ github.event.inputs.num_seed_pairs || '3' }}"
+          if ! [ "$N" -ge 1 ] 2>/dev/null; then
+            echo "num_seed_pairs must be a positive integer, got '$N'"
+            exit 1
+          fi
+          if [ "$N" -gt 9 ]; then N=9; fi
+          echo "source_seeds=[$(seq -s, 1 "$N")]" >> "$GITHUB_OUTPUT"
+          # one seed more: seed N+1 is only a target, and every seed from 2 on is also the from-scratch reference of a target
+          echo "scratch_seeds=[$(seq -s, 1 "$((N + 1))")]" >> "$GITHUB_OUTPUT"
+          echo "Seed pairs: 1 -> 2 up to $N -> $((N + 1))"
+
+  scratch:
+    name: Scratch (${{ matrix.agent }}, ${{ matrix.environment }}, seed ${{ matrix.seed }})
+    needs: seeds
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false  # If one run fails, keep running the others
+      matrix:
+        agent: [ddqn_baseline, ddqn_reward_shaping, ddqn_learned_penalty]
+        environment: [Empty, DoorKey]
+        seed: ${{ fromJSON(needs.seeds.outputs.scratch_seeds) }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Agent from scratch
+        run: |
+          GRID_SIZE="${{ github.event.inputs.grid_size || '6x6' }}"
+          if [ "${{ matrix.environment }}" = "Empty" ]; then
+            ENV_ID="MiniGrid-Empty-Random-${GRID_SIZE}-v0"
+          else
+            ENV_ID="MiniGrid-DoorKey-${GRID_SIZE}-v0"
+          fi
+
+          # Training length and exploration settings follow from the grid size inside src/dqn_common.py (parse_args).
+          python src/${{ matrix.agent }}.py \
+            --env-id "$ENV_ID" \
+            --seed ${{ matrix.seed }} \
+            --action-set "${{ github.event.inputs.action_set || 'doorkey' }}" \
+            --fixed-layout
+
+      - name: Upload Run Results
+        uses: actions/upload-artifact@v4
+        with:
+          name: result_tl_scratch_${{ matrix.agent }}_${{ matrix.environment }}_seed${{ matrix.seed }}
+          path: results/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  transfer:
+    name: Transfer (${{ matrix.agent }}, ${{ matrix.source }} seed ${{ matrix.source_seed }} to ${{ matrix.target }} next seed)
+    needs: [seeds, scratch]
+    # also when single scratch runs failed: only the transfers that need a failed run then fail (at the download)
+    if: ${{ !cancelled() && needs.seeds.result == 'success' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        agent: [ddqn_baseline, ddqn_reward_shaping, ddqn_learned_penalty]
+        source: [Empty, DoorKey]
+        target: [Empty, DoorKey]
+        source_seed: ${{ fromJSON(needs.seeds.outputs.source_seeds) }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Download the source run (the same agent, from scratch on the source environment and seed)
+        uses: actions/download-artifact@v4
+        with:
+          name: result_tl_scratch_${{ matrix.agent }}_${{ matrix.source }}_seed${{ matrix.source_seed }}
+          path: source_run/
+
+      - name: Run Agent from the source networks
+        run: |
+          GRID_SIZE="${{ github.event.inputs.grid_size || '6x6' }}"
+          if [ "${{ matrix.target }}" = "Empty" ]; then
+            TARGET_ENV_ID="MiniGrid-Empty-Random-${GRID_SIZE}-v0"
+          else
+            TARGET_ENV_ID="MiniGrid-DoorKey-${GRID_SIZE}-v0"
+          fi
+          TARGET_SEED=$(( ${{ matrix.source_seed }} + 1 ))     # another layout than the source's, also inside one environment
+
+          # the artifact holds exactly one run folder; the critic and the penalty network of a learned-penalty run lie
+          # next to q_net.pt and are loaded with it
+          SOURCE_MODEL=$(ls source_run/*/q_net.pt)
+          echo "Source: $SOURCE_MODEL  ->  target: $TARGET_ENV_ID, seed $TARGET_SEED"
+
+          # the experiment name says where the networks came from; the plot script reads it
+          python src/${{ matrix.agent }}.py \
+            --env-id "$TARGET_ENV_ID" \
+            --seed "$TARGET_SEED" \
+            --action-set "${{ github.event.inputs.action_set || 'doorkey' }}" \
+            --fixed-layout \
+            --exp-name "${{ matrix.agent }}_from_${{ matrix.source }}" \
+            --load-model "$SOURCE_MODEL"
+
+      - name: Upload Run Results
+        uses: actions/upload-artifact@v4
+        with:
+          name: result_tl_transfer_${{ matrix.agent }}_${{ matrix.source }}_to_${{ matrix.target }}_seed${{ matrix.source_seed }}
+          path: results/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  plot:
+    name: Generate Plots & Push to Repo
+    needs: [seeds, scratch, transfer]
+    if: ${{ !cancelled() && needs.seeds.result == 'success' }}  # plot what there is, even if some runs failed
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # Needed to push commits back to the repo
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Download all results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: result_tl_*
+          path: results/
+          merge-multiple: true
+
+      - name: Upload All Combined Results Zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: all_combined_results_transfer_learning_${{ github.event.inputs.grid_size || '6x6' }}_${{ github.event.inputs.action_set || 'doorkey' }}_actions
+          path: results/
+          retention-days: 14
+
+      - name: Generate Transfer-Learning Plots
+        run: |
+          GRID_SIZE="${{ github.event.inputs.grid_size || '6x6' }}"
+          # Goal rate and return of the transferred and the from-scratch runs, the gain from the transfer per agent,
+          # the learned penalty in the target environment, and the numbers behind them (transfer_summary.csv)
+          python src/plot_transfer_learning.py --grid-size "$GRID_SIZE" \
+            --plots-dir "plots/plots_transfer_learning_${GRID_SIZE}_${{ github.event.inputs.action_set || 'doorkey' }}_actions_$(date +'%Y%m%d_%H%M%S')"
+
+      - name: Commit and Push Plots
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+
+          git add plots/
+          git commit -m "Auto-generated transfer-learning plots" || echo "No changes to commit"
+          git pull --rebase origin main
+          git push origin main

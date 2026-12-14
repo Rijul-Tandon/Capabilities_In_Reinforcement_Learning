@@ -1,0 +1,398 @@
+name: Run Curriculum Learning Experiments (MiniGrid)
+
+# Does an agent learn the 20x20 grid better when the goal first lies near the agent's start and is moved away in
+# steps, than when it is trained on the 20x20 grid as it is?  The training steps of a 20x20 run are split over four
+# stages on the SAME 20x20 grid; each stage starts from the networks of the stage before.
+# Three Double DQN agents (ddqn_baseline, ddqn_reward_shaping, ddqn_learned_penalty; see
+# run_learned_penalty_experiments.yml), on DoorKey or Empty:
+#   stage 1    goal at 25 % of the way    from scratch
+#   stage 2    goal at 50 % of the way    from the networks of stage 1 (--load-model)
+#   stage 3    goal at 75 % of the way    from the networks of stage 2
+#   stage 4    goal in its own cell       from the networks of stage 3
+#   scratch    goal in its own cell       from scratch, with the steps of the four stages together: the reference
+#   plot       the four stages one after the other against the reference
+# "The way" is the shortest path from the agent's start to the goal's own cell, through the door in DoorKey
+# (--goal-distance-fraction, GoalDistanceWrapper in src/dqn_common.py).  Nothing else of the grid changes, so the
+# networks have the same input in every stage.  In DoorKey the first goals lie in the agent's room: the key and the
+# door are only needed from the stage whose goal lies behind the door.
+# What is moved from stage to stage: the Q-network; for the learned penalty also the critic and the penalty network.
+# A stage that starts from loaded networks starts with epsilon 0.3 instead of 1.0, and with an empty replay buffer.
+# Every run uses --fixed-layout, so a seed is one layout (walls, door, key, agent's start), the same in all stages.
+#
+# A GitHub job ends after 6 hours.  Every stage is a job of its own, and every training step is stopped after
+# 5 h 40 min; what it has logged by then is still uploaded and plotted, but its networks are not saved, so the next
+# stage of that agent and seed fails.  The learned-penalty agent is the slow one.
+
+on:
+  workflow_dispatch:  # Trigger manually from GitHub UI or `gh workflow run`
+    inputs:
+      environment:
+        description: 'Task on the 20x20 grid'
+        required: false
+        default: 'DoorKey'
+        type: choice
+        options:
+          - DoorKey
+          - Empty
+      stage_timesteps:
+        description: 'Steps of the stages with the goal at 25 %, 50 %, 75 %, 100 % of the way (their sum is the length of the run from scratch)'
+        required: false
+        default: '500000,500000,500000,500000'
+      num_seeds:
+        description: 'Number of seeds to run (1 to 10)'
+        required: false
+        default: '3'
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  setup:
+    # Turns the inputs into the environment id, the steps of every stage and the seed list [1, ..., N].
+    name: Resolve environment, stage lengths and seed list
+    runs-on: ubuntu-latest
+    outputs:
+      env_id: ${{ steps.resolve.outputs.env_id }}
+      steps_1: ${{ steps.resolve.outputs.steps_1 }}
+      steps_2: ${{ steps.resolve.outputs.steps_2 }}
+      steps_3: ${{ steps.resolve.outputs.steps_3 }}
+      steps_4: ${{ steps.resolve.outputs.steps_4 }}
+      total_steps: ${{ steps.resolve.outputs.total_steps }}
+      seeds: ${{ steps.resolve.outputs.seeds }}
+    steps:
+      - id: resolve
+        run: |
+          if [ "${{ github.event.inputs.environment || 'DoorKey' }}" = "Empty" ]; then
+            echo "env_id=MiniGrid-Empty-Random-20x20-v0" >> "$GITHUB_OUTPUT"
+          else
+            echo "env_id=MiniGrid-DoorKey-20x20-v0" >> "$GITHUB_OUTPUT"
+          fi
+
+          STAGE_TIMESTEPS="${{ github.event.inputs.stage_timesteps || '500000,500000,500000,500000' }}"
+          STAGE_TIMESTEPS="${STAGE_TIMESTEPS// /}"      # without spaces
+          IFS=',' read -r STEPS_1 STEPS_2 STEPS_3 STEPS_4 MORE <<< "$STAGE_TIMESTEPS"
+          for STEPS in "$STEPS_1" "$STEPS_2" "$STEPS_3" "$STEPS_4"; do
+            if ! [ "$STEPS" -ge 1 ] 2>/dev/null; then
+              echo "stage_timesteps must be four positive integers separated by commas, got '$STAGE_TIMESTEPS'"
+              exit 1
+            fi
+          done
+          if [ -n "$MORE" ]; then
+            echo "stage_timesteps must be four numbers (goal at 25 %, 50 %, 75 %, 100 % of the way), got '$STAGE_TIMESTEPS'"
+            exit 1
+          fi
+          echo "steps_1=$STEPS_1" >> "$GITHUB_OUTPUT"
+          echo "steps_2=$STEPS_2" >> "$GITHUB_OUTPUT"
+          echo "steps_3=$STEPS_3" >> "$GITHUB_OUTPUT"
+          echo "steps_4=$STEPS_4" >> "$GITHUB_OUTPUT"
+          # the run from scratch gets the steps of the four stages together
+          echo "total_steps=$((STEPS_1 + STEPS_2 + STEPS_3 + STEPS_4))" >> "$GITHUB_OUTPUT"
+          echo "Stages: goal at 25 % $STEPS_1, 50 % $STEPS_2, 75 % $STEPS_3, 100 % $STEPS_4 steps; from scratch: $((STEPS_1 + STEPS_2 + STEPS_3 + STEPS_4))"
+
+          N="${{ github.event.inputs.num_seeds || '3' }}"
+          if ! [ "$N" -ge 1 ] 2>/dev/null; then
+            echo "num_seeds must be a positive integer, got '$N'"
+            exit 1
+          fi
+          if [ "$N" -gt 10 ]; then N=10; fi
+          echo "seeds=[$(seq -s, 1 "$N")]" >> "$GITHUB_OUTPUT"
+
+  scratch:
+    name: Scratch (${{ matrix.agent }}, seed ${{ matrix.seed }})
+    needs: setup
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false  # If one run fails, keep running the others
+      matrix:
+        agent: [ddqn_baseline, ddqn_reward_shaping, ddqn_learned_penalty]
+        seed: ${{ fromJSON(needs.setup.outputs.seeds) }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Agent from scratch, goal in its own cell
+        # stopped here, before GitHub ends the whole job at 6 hours, so that the upload below still runs
+        timeout-minutes: 340
+        run: |
+          # The reference: the plain 20x20 run, as long as the four stages together.  Exploration settings follow
+          # from the grid size inside src/dqn_common.py.
+          python src/${{ matrix.agent }}.py \
+            --env-id "${{ needs.setup.outputs.env_id }}" \
+            --seed ${{ matrix.seed }} \
+            --total-timesteps ${{ needs.setup.outputs.total_steps }} \
+            --fixed-layout
+
+      - name: Upload Run Results
+        if: always()  # also after a run that was stopped by the time limit: its episodes.csv and metrics.csv are complete up to that step
+        uses: actions/upload-artifact@v4
+        with:
+          name: result_cl_scratch_${{ matrix.agent }}_seed${{ matrix.seed }}
+          path: results/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  stage_1:
+    name: Stage 1, goal at 25 % (${{ matrix.agent }}, seed ${{ matrix.seed }})
+    needs: setup
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        agent: [ddqn_baseline, ddqn_reward_shaping, ddqn_learned_penalty]
+        seed: ${{ fromJSON(needs.setup.outputs.seeds) }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Agent from scratch, goal at 25 % of the way
+        timeout-minutes: 340
+        run: |
+          # the experiment name marks the stage of the curriculum; the plot script reads it
+          python src/${{ matrix.agent }}.py \
+            --env-id "${{ needs.setup.outputs.env_id }}" \
+            --seed ${{ matrix.seed }} \
+            --total-timesteps ${{ needs.setup.outputs.steps_1 }} \
+            --goal-distance-fraction 0.25 \
+            --fixed-layout \
+            --exp-name "${{ matrix.agent }}_curriculum_stage1"
+
+      - name: Upload Run Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: result_cl_stage1_${{ matrix.agent }}_seed${{ matrix.seed }}
+          path: results/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  stage_2:
+    name: Stage 2, goal at 50 % (${{ matrix.agent }}, seed ${{ matrix.seed }})
+    needs: [setup, stage_1]
+    # also when single runs of stage 1 failed: only the runs that need a failed one then fail (no q_net.pt to load)
+    if: ${{ !cancelled() && needs.setup.result == 'success' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        agent: [ddqn_baseline, ddqn_reward_shaping, ddqn_learned_penalty]
+        seed: ${{ fromJSON(needs.setup.outputs.seeds) }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Download the run of stage 1 (the same agent and seed)
+        uses: actions/download-artifact@v4
+        with:
+          name: result_cl_stage1_${{ matrix.agent }}_seed${{ matrix.seed }}
+          path: previous_stage/
+
+      - name: Run Agent from the networks of stage 1, goal at 50 % of the way
+        timeout-minutes: 340
+        run: |
+          # the artifact holds exactly one run folder; the critic and the penalty network of a learned-penalty run lie
+          # next to q_net.pt and are loaded with it
+          PREVIOUS_MODEL=$(ls previous_stage/*/q_net.pt)
+          python src/${{ matrix.agent }}.py \
+            --env-id "${{ needs.setup.outputs.env_id }}" \
+            --seed ${{ matrix.seed }} \
+            --total-timesteps ${{ needs.setup.outputs.steps_2 }} \
+            --goal-distance-fraction 0.5 \
+            --fixed-layout \
+            --exp-name "${{ matrix.agent }}_curriculum_stage2" \
+            --load-model "$PREVIOUS_MODEL"
+
+      - name: Upload Run Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: result_cl_stage2_${{ matrix.agent }}_seed${{ matrix.seed }}
+          path: results/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  stage_3:
+    name: Stage 3, goal at 75 % (${{ matrix.agent }}, seed ${{ matrix.seed }})
+    needs: [setup, stage_2]
+    if: ${{ !cancelled() && needs.setup.result == 'success' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        agent: [ddqn_baseline, ddqn_reward_shaping, ddqn_learned_penalty]
+        seed: ${{ fromJSON(needs.setup.outputs.seeds) }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Download the run of stage 2 (the same agent and seed)
+        uses: actions/download-artifact@v4
+        with:
+          name: result_cl_stage2_${{ matrix.agent }}_seed${{ matrix.seed }}
+          path: previous_stage/
+
+      - name: Run Agent from the networks of stage 2, goal at 75 % of the way
+        timeout-minutes: 340
+        run: |
+          PREVIOUS_MODEL=$(ls previous_stage/*/q_net.pt)
+          python src/${{ matrix.agent }}.py \
+            --env-id "${{ needs.setup.outputs.env_id }}" \
+            --seed ${{ matrix.seed }} \
+            --total-timesteps ${{ needs.setup.outputs.steps_3 }} \
+            --goal-distance-fraction 0.75 \
+            --fixed-layout \
+            --exp-name "${{ matrix.agent }}_curriculum_stage3" \
+            --load-model "$PREVIOUS_MODEL"
+
+      - name: Upload Run Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: result_cl_stage3_${{ matrix.agent }}_seed${{ matrix.seed }}
+          path: results/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  stage_4:
+    name: Stage 4, goal at 100 % (${{ matrix.agent }}, seed ${{ matrix.seed }})
+    needs: [setup, stage_3]
+    if: ${{ !cancelled() && needs.setup.result == 'success' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        agent: [ddqn_baseline, ddqn_reward_shaping, ddqn_learned_penalty]
+        seed: ${{ fromJSON(needs.setup.outputs.seeds) }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Download the run of stage 3 (the same agent and seed)
+        uses: actions/download-artifact@v4
+        with:
+          name: result_cl_stage3_${{ matrix.agent }}_seed${{ matrix.seed }}
+          path: previous_stage/
+
+      - name: Run Agent from the networks of stage 3, goal in its own cell
+        timeout-minutes: 340
+        run: |
+          PREVIOUS_MODEL=$(ls previous_stage/*/q_net.pt)
+          python src/${{ matrix.agent }}.py \
+            --env-id "${{ needs.setup.outputs.env_id }}" \
+            --seed ${{ matrix.seed }} \
+            --total-timesteps ${{ needs.setup.outputs.steps_4 }} \
+            --goal-distance-fraction 1.0 \
+            --fixed-layout \
+            --exp-name "${{ matrix.agent }}_curriculum_stage4" \
+            --load-model "$PREVIOUS_MODEL"
+
+      - name: Upload Run Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: result_cl_stage4_${{ matrix.agent }}_seed${{ matrix.seed }}
+          path: results/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  plot:
+    name: Generate Plots & Push to Repo
+    needs: [setup, scratch, stage_4]
+    if: ${{ !cancelled() && needs.setup.result == 'success' }}  # plot what there is, even if some runs failed or were stopped
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # Needed to push commits back to the repo
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Download all results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: result_cl_*
+          path: results/
+          merge-multiple: true
+
+      - name: Upload All Combined Results Zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: all_combined_results_curriculum_learning_${{ github.event.inputs.environment || 'DoorKey' }}
+          path: results/
+          retention-days: 14
+
+      - name: Generate Curriculum-Learning Plots
+        run: |
+          # Goal rate and return over the four stages against the run from scratch, the learned penalty over the
+          # stages, and the numbers behind them (curriculum_summary.csv)
+          python src/plot_curriculum_learning.py \
+            --env-id "${{ needs.setup.outputs.env_id }}" \
+            --stage-timesteps "${{ needs.setup.outputs.steps_1 }},${{ needs.setup.outputs.steps_2 }},${{ needs.setup.outputs.steps_3 }},${{ needs.setup.outputs.steps_4 }}" \
+            --plots-dir "plots/plots_curriculum_learning_${{ github.event.inputs.environment || 'DoorKey' }}_$(date +'%Y%m%d_%H%M%S')"
+
+      - name: Commit and Push Plots
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+
+          git add plots/
+          git commit -m "Auto-generated curriculum-learning plots" || echo "No changes to commit"
+          git pull --rebase origin main
+          git push origin main
