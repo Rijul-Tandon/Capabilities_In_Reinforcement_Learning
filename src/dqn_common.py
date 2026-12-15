@@ -101,6 +101,11 @@ PENALTY_TURN_STEPS = 5000           # 500 gradient steps per turn (TRAIN_FREQUEN
 # the same episode (the paper's "future" rule, with 4 hindsight goals for every real one: 4 / 5).  The goal is a cell
 # of the observation image, so the goal is redrawn in that cell in s and s', and the reward is the one of an
 # environment whose goal lies there (ReplayBuffer.sample).  The agent always acts on the real goal.
+# The Q-network is then the paper's universal value function approximator Q(s, g, a) (Schaul et al. 2015): the goal g
+# is part of its input, as the goal cell of the image, and the hindsight goals show it many different g.
+# Only a buffer that holds the ORIGINAL reward gets hindsight goals: the baseline agent's (ddqn_baseline_her.py), and
+# the buffer of the learned-penalty agent's critic, which is a baseline agent.  Never a buffer whose reward carries a
+# penalty (the reward-shaped agent's, the learned-penalty actor's).
 HER_SHARE = 0.8
 
 LOG_INTERVAL = 1000                 # steps between two rows of metrics.csv
@@ -135,6 +140,8 @@ def parse_args(default_exp_name):
 
     # Hindsight experience replay (HER_SHARE above): part of every replay batch is given a goal the agent did reach
     parser.add_argument("--her", action="store_true")
+    # only for the search over this value (run_her_share_search.yml); every other run uses HER_SHARE
+    parser.add_argument("--her-share", type=float, default=HER_SHARE)
 
     args = parser.parse_args()
 
@@ -533,9 +540,9 @@ class ReplayBuffer:
         self.transitions_added = 0
         self.episode_first_number = 0       # what follows of the running episode is numbered from 0 again
 
-    def sample(self, batch_size, with_hindsight_goals):
-        """A random batch as tensors, each with batch_size as first dimension.  with_hindsight_goals: HER_SHARE of the
-        batch is given the cell the agent reached at a later step of the same episode as its goal."""
+    def sample(self, batch_size, hindsight_share):
+        """A random batch as tensors, each with batch_size as first dimension.  hindsight_share (0 = none): this share
+        of the batch is given the cell the agent reached at a later step of the same episode as its goal."""
         buffer_indices = np.random.randint(0, self.size, size=batch_size)
         # indexing with an array of indices copies the rows, so the changes below never reach the buffer
         observations = self.observations[buffer_indices]
@@ -544,7 +551,7 @@ class ReplayBuffer:
         next_observations = self.next_observations[buffer_indices]
         terminated = self.terminated[buffer_indices]
 
-        if with_hindsight_goals:
+        if hindsight_share > 0:
             batch_rows = np.arange(batch_size)
             # ---- the hindsight goal of every transition: the agent's cell after a later step of the same episode ----
             # The later step is any transition from this one itself to the last of its episode, each equally likely.
@@ -575,7 +582,7 @@ class ReplayBuffer:
             # agent already stands in (it cannot reach a goal it is on), and the real goal's own cell (the transition
             # that reached the real goal keeps it).  Those transitions keep the real goal.
             goal_can_be_drawn = (type_at_goal == OBJECT_TO_IDX["empty"]) & ((next_type_at_goal == OBJECT_TO_IDX["empty"]) | reached_goal)
-            gets_hindsight_goal = (np.random.random(batch_size) < HER_SHARE) & goal_can_be_drawn    # (batch,)
+            gets_hindsight_goal = (np.random.random(batch_size) < hindsight_share) & goal_can_be_drawn    # (batch,)
             reached_goal = reached_goal & gets_hindsight_goal
 
             # ---- redraw the goal in s and s' ----
@@ -590,9 +597,9 @@ class ReplayBuffer:
             next_observations[:, :image_size] = next_images.reshape(batch_size, image_size)
 
             # ---- the reward and the end of the episode for the hindsight goal ----
-            # A transition with a hindsight goal did not reach the real goal, so its stored reward is STEP_REWARD (+ its
-            # penalty, if any).  Where it reaches the hindsight goal the step reward is exchanged for the goal reward,
-            # and the episode ends there, as it does at the real goal.
+            # A transition with a hindsight goal did not reach the real goal, so its stored reward is STEP_REWARD.
+            # Where it reaches the hindsight goal the step reward is exchanged for the goal reward, and the episode
+            # ends there, as it does at the real goal.
             rewards[reached_goal] += GOAL_REWARD - STEP_REWARD
             terminated[reached_goal] = 1.0
             self.last_hindsight_share = float(gets_hindsight_goal.mean())
@@ -659,7 +666,7 @@ def train(args, double_dqn, penalty_type):
         learning_starts=LEARNING_STARTS, train_frequency=TRAIN_FREQUENCY, target_network_frequency=TARGET_NETWORK_FREQUENCY,
         start_epsilon=START_EPSILON, exploration_power=EXPLORATION_POWER, penalty=PENALTY,
         penalty_start_fraction=PENALTY_START_FRACTION, penalty_end_fraction=PENALTY_END_FRACTION, penalty_turn_steps=PENALTY_TURN_STEPS,
-        goal_reward=GOAL_REWARD, step_reward=STEP_REWARD, her_share=HER_SHARE,
+        goal_reward=GOAL_REWARD, step_reward=STEP_REWARD,
         double_dqn=double_dqn, penalty_type=penalty_type,
     )
     with open(run_dir / "config.json", "w", encoding="utf-8") as config_file:
@@ -681,6 +688,7 @@ def train(args, double_dqn, penalty_type):
         # learned penalty only
         "penalty_stuck", "penalty_move", "penalty_greedy", "penalty_loss", "critic_td_loss", "critic_q_value", "critic_goal_rate",
         # --her only: the share of the last batch that was given a hindsight goal, and the share that reached it
+        # (learned penalty: of the critic's last batch)
         "hindsight_share", "hindsight_reached",
     ])
     episode_writer.writeheader()
@@ -697,6 +705,12 @@ def train(args, double_dqn, penalty_type):
     if args.her and "Empty" not in args.env_id and "DoorKey" not in args.env_id:
         # a hindsight goal is a goal cell drawn somewhere else, and only these two tasks are "walk to the goal cell"
         raise ValueError("--her needs an environment whose task is to reach a goal cell (Empty or DoorKey)")
+    if args.her and penalty_type == "stuck":
+        raise ValueError("--her is for the baseline agent and the critic of the learned-penalty agent, not for the reward-shaped agent")
+    # Share of a batch that is given a hindsight goal (0 = none), for the two buffers that hold the original reward.
+    # The actor's buffer of the learned-penalty agent never gets one: its reward carries the penalty.
+    replay_hindsight_share = args.her_share if (args.her and penalty_type == "none") else 0.0      # replay_buffer of the baseline agent
+    critic_hindsight_share = args.her_share if (args.her and penalty_type == "learned") else 0.0   # critic_buffer of the learned-penalty agent
     print(f"[{args.exp_name}] env={args.env_id}")
     print(f"[{args.exp_name}] State Space Size: {observation_dim} features")
     print(f"[{args.exp_name}] Action Space Size: {num_actions} actions {action_names(args.env_id, args.action_set, num_actions)}")
@@ -989,7 +1003,7 @@ def train(args, double_dqn, penalty_type):
             if learned_penalty:
                 # ---- critic: a TD step on the ORIGINAL reward, on a batch of ITS OWN buffer, in every phase ----
                 (critic_batch_observations, critic_batch_actions, critic_batch_rewards, critic_batch_next_observations,
-                 critic_batch_terminated) = critic_buffer.sample(BATCH_SIZE, args.her)
+                 critic_batch_terminated) = critic_buffer.sample(BATCH_SIZE, critic_hindsight_share)
                 last_critic_td_loss, last_critic_mean_q, _ = td_update(
                     critic_net, critic_target_net, critic_optimizer, critic_batch_observations, critic_batch_actions,
                     critic_batch_rewards, critic_batch_next_observations, critic_batch_terminated, double_dqn)
@@ -997,12 +1011,10 @@ def train(args, double_dqn, penalty_type):
             # The actor's buffer is emptied whenever its penalties change: no step until it holds one batch again.
             # (The buffer of the other agents is never emptied.)
             if not learned_penalty or replay_buffer.size >= BATCH_SIZE:
-                # Hindsight goals (--her) for every TD step, not for a step of the penalty network: that step looks the
-                # states of the batch up in the transition table, which holds them as they happened, with the real goal
-                penalty_network_step = learned_penalty and phase == "penalty"
-                # a batch of the evaluated agent's own transitions; batch_rewards holds the penalty, if any
+                # a batch of the evaluated agent's own transitions; batch_rewards holds the penalty, if any.
+                # Hindsight goals only for the baseline agent with --her (replay_hindsight_share is 0 for all others).
                 (batch_observations, batch_actions, batch_rewards, batch_next_observations,
-                 batch_terminated) = replay_buffer.sample(BATCH_SIZE, args.her and not penalty_network_step)
+                 batch_terminated) = replay_buffer.sample(BATCH_SIZE, replay_hindsight_share)
 
                 if not learned_penalty or phase != "penalty":
                     # ---- baseline, reward-shaped agent, and the actor outside the penalty network's turns: a TD step ----
@@ -1063,8 +1075,10 @@ def train(args, double_dqn, penalty_type):
                 "mean_penalty": float(np.mean(recent_penalty)) if recent_penalty else 0.0,
             }
             if args.her:
-                metric_row["hindsight_share"] = replay_buffer.last_hindsight_share
-                metric_row["hindsight_reached"] = replay_buffer.last_hindsight_reached
+                # the buffer that gets the hindsight goals: the critic's for the learned penalty, the agent's own otherwise
+                hindsight_buffer = critic_buffer if learned_penalty else replay_buffer
+                metric_row["hindsight_share"] = hindsight_buffer.last_hindsight_share
+                metric_row["hindsight_reached"] = hindsight_buffer.last_hindsight_reached
             if learned_penalty:
                 # The mean penalty size (0 to 1; the penalty is PENALTY times it) the network gives the recent transitions
                 # that changed nothing, for the recent moving ones and for those made by a greedy choice; "" leaves the

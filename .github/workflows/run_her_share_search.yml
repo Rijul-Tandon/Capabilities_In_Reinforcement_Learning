@@ -1,0 +1,191 @@
+name: Search the Hindsight Share (MiniGrid)
+
+# Which share of a replay batch should get a hindsight goal?  The baseline with hindsight experience replay
+# (src/ddqn_baseline_her.py) is trained with each value of the list `her_shares` (--her-share), next to the baseline
+# without hindsight goals, on the same seeds of ONE environment, DoorKey or Empty of a chosen size.
+#   train   one job per (share, seed); the experiment name is ddqn_baseline_her_share_<value>, and ddqn_baseline for
+#           the run without hindsight goals
+#   plot    all values against each other (src/plot_her.py), and the navigation test of every trained network: the
+#           goal is moved to every free cell and the agent acts greedily (src/evaluate_goal_navigation.py)
+# The share is the only thing that differs between the runs.  A share s is s / (1 - s) hindsight goals for every real
+# one: 0.5 is 1, 0.8 is 4 (the value of the HER paper), 0.95 is 19.
+# The value chosen from the plots is then written into HER_SHARE in src/dqn_common.py, which every other run uses.
+# Every run uses --fixed-layout, so a seed is one layout (walls, door, key, agent's start).
+#
+# A GitHub job ends after 6 hours.  The training step is therefore stopped after 5 h 40 min and whatever the run has
+# logged by then is still uploaded and plotted.
+
+on:
+  workflow_dispatch:  # Trigger manually from GitHub UI or `gh workflow run`
+    inputs:
+      environment:
+        description: 'Task'
+        required: false
+        default: 'DoorKey'
+        type: choice
+        options:
+          - DoorKey
+          - Empty
+      size:
+        description: 'N: side of the whole grid, walls included (6, 8, 10, 20, ...)'
+        required: false
+        default: '20'
+      her_shares:
+        description: 'Shares of a batch that get a hindsight goal, separated by spaces (each above 0, at most 1)'
+        required: false
+        default: '0.2 0.5 0.8 0.95'
+      num_seeds:
+        description: 'Number of seeds to run (1 to 10); every seed is one job per share, and one without hindsight goals'
+        required: false
+        default: '3'
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  setup:
+    # Turns the inputs into the environment id, the list of shares and the seed list [1, ..., N].
+    name: Resolve environment id, shares and seed list
+    runs-on: ubuntu-latest
+    outputs:
+      env_id: ${{ steps.resolve.outputs.env_id }}
+      her_shares: ${{ steps.resolve.outputs.her_shares }}
+      seeds: ${{ steps.resolve.outputs.seeds }}
+    steps:
+      - id: resolve
+        run: |
+          SIZE="${{ github.event.inputs.size || '20' }}"
+          if ! [ "$SIZE" -ge 5 ] 2>/dev/null; then
+            echo "size must be an integer of at least 5, got '$SIZE'"
+            exit 1
+          fi
+          # the id carries the size; src/dqn_common.py (register_env) builds the environment from it
+          if [ "${{ github.event.inputs.environment || 'DoorKey' }}" = "Empty" ]; then
+            echo "env_id=MiniGrid-Empty-Random-${SIZE}x${SIZE}-v0" >> "$GITHUB_OUTPUT"
+          else
+            echo "env_id=MiniGrid-DoorKey-${SIZE}x${SIZE}-v0" >> "$GITHUB_OUTPUT"
+          fi
+
+          # The matrix list: "none" (the baseline without hindsight goals) and every share, e.g. ["none","0.2","0.5"]
+          SHARES_JSON='"none"'
+          for SHARE in ${{ github.event.inputs.her_shares || '0.2 0.5 0.8 0.95' }}; do
+            if ! [[ "$SHARE" =~ ^(0\.[0-9]*[1-9][0-9]*|1|1\.0)$ ]]; then
+              echo "every share must be a number above 0 and at most 1, written like 0.8, got '$SHARE'"
+              exit 1
+            fi
+            SHARES_JSON="$SHARES_JSON,\"$SHARE\""
+          done
+          echo "her_shares=[$SHARES_JSON]" >> "$GITHUB_OUTPUT"
+
+          N="${{ github.event.inputs.num_seeds || '3' }}"
+          if ! [ "$N" -ge 1 ] 2>/dev/null; then
+            echo "num_seeds must be a positive integer, got '$N'"
+            exit 1
+          fi
+          if [ "$N" -gt 10 ]; then N=10; fi
+          echo "seeds=[$(seq -s, 1 "$N")]" >> "$GITHUB_OUTPUT"
+
+  train:
+    name: share ${{ matrix.her_share }} (seed ${{ matrix.seed }})
+    needs: setup
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false  # If one run fails, keep running the others
+      matrix:
+        her_share: ${{ fromJSON(needs.setup.outputs.her_shares) }}
+        seed: ${{ fromJSON(needs.setup.outputs.seeds) }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Agent
+        # stopped here, before GitHub ends the whole job at 6 hours, so that the upload below still runs
+        timeout-minutes: 340
+        run: |
+          if [ "${{ matrix.her_share }}" = "none" ]; then
+            # the reference: the baseline without hindsight goals
+            python src/ddqn_baseline.py \
+              --env-id "${{ needs.setup.outputs.env_id }}" \
+              --seed ${{ matrix.seed }} \
+              --fixed-layout
+          else
+            # the experiment name carries the share; the plot script reads it
+            python src/ddqn_baseline_her.py \
+              --env-id "${{ needs.setup.outputs.env_id }}" \
+              --seed ${{ matrix.seed }} \
+              --fixed-layout \
+              --her-share ${{ matrix.her_share }} \
+              --exp-name "ddqn_baseline_her_share_${{ matrix.her_share }}"
+          fi
+
+      - name: Upload Run Results
+        if: always()  # also after a run that was stopped by the time limit: its episodes.csv and metrics.csv are complete up to that step
+        uses: actions/upload-artifact@v4
+        with:
+          name: result_her_share_${{ matrix.her_share }}_seed${{ matrix.seed }}
+          path: results/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  plot:
+    name: Generate Plots & Push to Repo
+    needs: [setup, train]
+    if: ${{ !cancelled() && needs.setup.result == 'success' }}  # plot what there is, even if some runs failed or were stopped
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # Needed to push commits back to the repo
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Download all results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: result_her_share_*
+          path: results/
+          merge-multiple: true
+
+      - name: Upload All Combined Results Zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: all_combined_results_her_share_search_${{ github.event.inputs.environment || 'DoorKey' }}_${{ github.event.inputs.size || '20' }}
+          path: results/
+          retention-days: 14
+
+      - name: Generate Hindsight-Share Plots
+        run: |
+          SIZE="${{ github.event.inputs.size || '20' }}"
+          PLOTS_DIR="plots/plots_her_share_search_${{ github.event.inputs.environment || 'DoorKey' }}_${SIZE}x${SIZE}_$(date +'%Y%m%d_%H%M%S')"
+          # Goal rate and return per share, what the relabelling did to the batches, and her_summary.csv
+          python src/plot_her.py --env-id "${{ needs.setup.outputs.env_id }}" --plots-dir "$PLOTS_DIR"
+          # Navigation test of every trained network: the goal is moved to every free cell, the agent acts greedily
+          python src/evaluate_goal_navigation.py --env-id "${{ needs.setup.outputs.env_id }}" --plots-dir "$PLOTS_DIR"
+
+      - name: Commit and Push Plots
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+
+          git add plots/
+          git commit -m "Auto-generated hindsight-share search plots" || echo "No changes to commit"
+          git pull --rebase origin main
+          git push origin main

@@ -12,6 +12,7 @@ these agent types:
 | **Random Agent** | `random_agent.py` | Takes uniformly random actions. Establishes the performance floor. |
 | **Vanilla DQN** | `dqn_vanilla.py` | Standard DQN using the original TD target (`max_a Q_target`). Prone to Q-value overestimation. |
 | **DDQN Baseline** | `ddqn_baseline.py` | Double DQN — decouples action selection from evaluation to reduce overestimation. No reward shaping. |
+| **DDQN Baseline + HER** | `ddqn_baseline_her.py` | The baseline with hindsight experience replay: part of every replay batch is given a goal the agent did reach, so the Q-network learns $Q(s, g, a)$ for many goal cells $g$. See [Hindsight Experience Replay](#hindsight-experience-replay). |
 | **DDQN Reward-Shaped** | `ddqn_reward_shaping.py` | Same Double DQN with a fixed penalty (`-1.0`) when an action causes no observable state change (e.g., walking into a wall). |
 | **DDQN Learned Penalty** | `ddqn_learned_penalty.py` | Two agents side by side and a penalty network between them: a critic, which is a complete baseline agent in its own copy of the environment (own actions, own replay buffer, original reward); a penalty network that reads the transition `[s, s', s - s', s' - s]` together with the action that made it and gives it a score, the scores of the actions of one state being rescaled so that the action with the smallest score gets penalty 0 and the one with the largest gets -1; and an actor, the agent that is evaluated: the reward-shaped agent with the penalty network's value in place of the fixed rule, whose replay buffer is emptied whenever its penalties change. After a warm-up without penalty the penalty network (it maximises the critic's value of the actions the actor takes under its penalties) and the actor train in turns. |
 
@@ -330,24 +331,36 @@ comparison that isolates the penalties is between the transferred curves of the 
 
 ## Hindsight Experience Replay
 
-The workflow **Run Hindsight Experience Replay Experiments** (`run_her_experiments.yml`) asks whether an agent learns
-a grid better when its failed episodes are replayed as successes for the cells it did reach (HER, Andrychowicz et al.
-2017). On a large grid nearly every episode ends without the goal: every reward in the replay buffer is −0.01 and
-nothing tells the actions apart. Such an episode still shows how to get to every cell the agent walked to. With
-`--her` the replay buffer uses that:
+On a large grid nearly every episode ends without the goal: every reward in the replay buffer is −0.01 and nothing
+tells the actions apart. Such an episode still shows how to get to every cell the agent walked to. Hindsight
+experience replay (HER, Andrychowicz et al. 2017) replays the failed episode as a success for those cells.
+
+**The Q-network as a universal value function approximator.** HER trains $Q(s, g, a)$, a network that has the goal
+$g$ among its inputs and is trained on many goals (Schaul et al. 2015). Here the goal already is an input: it is the
+goal cell of the observation image. So the Q-network keeps its inputs and its size. Without hindsight goals it only
+ever sees one $g$, the goal of the layout; with them it sees every cell the agent walked to.
+
+With `--her` the replay buffer does this:
 
 1. Every transition is stored once, as it happened, with the real goal.
 2. When a batch is drawn, 80 % of its transitions (`HER_SHARE` in `src/dqn_common.py`) are given a **hindsight
    goal**: the cell the agent stood in at a random later step of the same episode (the paper's "future" rule, 4
    hindsight goals for every real one).
-3. The goal is a cell of the observation image, so the goal is redrawn in that cell in $s$ and $s'$ and the real
-   goal's cell is drawn empty. The Q-network needs no extra input and keeps its size.
+3. The goal is redrawn in that cell in $s$ and $s'$, and the real goal's cell is drawn empty.
 4. The reward is the one of an environment whose goal lies there: +1 and the end of the episode on the step that
    enters the cell, −0.01 on every other step.
 
 The other 20 % of the batch keep the real goal. The agent always acts on the real goal and is measured on it; `--her`
 changes nothing but what a replay batch looks like. What it counts on is that a network that has learned to walk to
 many cells also walks to the cell of the real goal.
+
+**Which buffers get hindsight goals.** Only a buffer that holds the original reward:
+
+| Agent | Hindsight goals |
+|---|---|
+| Baseline + HER (`ddqn_baseline_her.py`) | the batches of its replay buffer |
+| Learned penalty with `--her` (`ddqn_learned_penalty_her` in the workflow) | the batches of the **critic's** buffer only. The critic is a baseline agent on the original reward, and a critic that knows the grid better is a better judge of the actor's actions. The actor's buffer never gets them: its reward carries the penalty. |
+| Reward shaping | none: its reward carries the penalty, and `--her` is refused |
 
 **Which cells can be a hindsight goal.** Only a cell that is empty in $s$: not the cell of the key or the door (the
 goal drawn there would erase them) and not the cell the agent stands in. A transition whose drawn cell is not free
@@ -356,21 +369,30 @@ keeps the real goal, so less than 80 % of a batch is relabelled: about 78 % for 
 episode 0.3 to 0.4 % reach their goal (0.7 % on Empty 20×20), about one transition in every second or third batch.
 `metrics.csv` logs both shares (`hindsight_share`, `hindsight_reached`).
 
-| Agent | With `--her` |
-|---|---|
-| Baseline | the batches of its replay buffer are relabelled |
-| Reward shaping | the same; the stuck penalty stays with the transition (a step that changes nothing reaches no goal) |
-| Learned penalty | the critic and the actor each relabel the batches of their own buffer for their TD steps, and the penalty stored with a transition stays with it; the penalty network's own step takes the batch as stored, because it looks the states up in the transition table |
-
 **In DoorKey** a hindsight goal is a cell, not "the key is picked up" or "the door is open". Cells behind the door
 only become hindsight goals in an episode in which the agent went through the door; until exploration has done that
 once, `--her` teaches the agent to walk to the cells of its own room.
 
-The workflow trains every agent twice on the same seeds, with `--her` (experiment name `<agent>_her`) and without,
-and plots the two against each other. Nothing else differs between the two: environment, networks, hyperparameters,
-training length. Inputs: `environment` (DoorKey or Empty), `size` (side of the grid, default 20) and `num_seeds`;
-every seed is 6 jobs. On 20×20 the learned-penalty agent does not finish its 2,000,000 steps within the 6 hours of a
-GitHub job (about 11 hours locally on one CPU thread), with or without `--her`: its curves end near half.
+**Navigation test.** `src/evaluate_goal_navigation.py` tests a trained baseline network as $Q(s, g, a)$. The goal of
+the layout is moved to every free cell in turn (a real goal, which the environment rewards), and the agent acts
+greedily from the start of the layout. An episode ends at the goal, or as soon as a state repeats: the policy is
+greedy and the environment deterministic, so a repeated state is a loop without end. The baseline without hindsight
+goals is the reference: it was trained on one goal cell only, so it reaches that cell and the cells that happen to
+lie on its way there. In DoorKey the cells behind the door are counted
+separately; to reach them the agent must fetch the key and open the door, as for the real goal.
+
+**Two workflows**, both on one environment (DoorKey or Empty of a chosen size) with a fixed layout per seed:
+
+1. **Search the Hindsight Share** (`run_her_share_search.yml`) comes first. It trains the baseline + HER with every
+   value of the input `her_shares` (default `0.2 0.5 0.8 0.95`; `--her-share`) next to the baseline without hindsight
+   goals, on the same seeds. The share is the only difference between the runs. The value chosen from its plots is
+   written into `HER_SHARE`, which every other run uses.
+2. **Run Hindsight Experience Replay Experiments** (`run_her_experiments.yml`) trains five runs per seed: baseline,
+   baseline + HER, reward shaping, learned penalty, and learned penalty whose critic has hindsight goals.
+
+Both end with the navigation test of the trained baseline networks. Inputs: `environment` (DoorKey or Empty), `size`
+(side of the grid, default 20) and `num_seeds`. On 20×20 the learned-penalty agent does not finish its 2,000,000
+steps within the 6 hours of a GitHub job (about 11 hours locally on one CPU thread): its curves end near half.
 
 ---
 
@@ -382,6 +404,7 @@ Capabilities_In_Reinforcement_Learning/
 │   ├── dqn_common.py             # Shared DQN/DDQN trainer (configuration, wrappers, network, buffer, training loop, penalty network and transition table)
 │   ├── dqn_vanilla.py            # Entry point: trains standard DQN (no double, no shaping)
 │   ├── ddqn_baseline.py          # Entry point: trains Double DQN baseline (no shaping)
+│   ├── ddqn_baseline_her.py      # Entry point: the baseline with hindsight experience replay
 │   ├── ddqn_reward_shaping.py    # Entry point: trains Double DQN with stuck penalty
 │   ├── ddqn_learned_penalty.py   # Entry point: Double DQN with a learned penalty (a critic that is a baseline agent of its own, a penalty network that decides each transition's penalty, an actor on the shaped reward)
 │   ├── random_agent.py           # Entry point: runs a random action baseline
@@ -398,7 +421,8 @@ Capabilities_In_Reinforcement_Learning/
 │   ├── plot_game_learned_penalty.py # Atari and MinAtar: return and episode length of every agent, the return of every seed; the penalty network's outputs, shares and loss
 │   ├── plot_penalty_snapshot.py  # MiniGrid and MinAtar: one snapshot from the middle of training, states of one episode drawn on the grid, each with the penalty of every action
 │   ├── plot_transfer_learning.py # Transfer learning: every agent on a target layout, started from a run on another layout against started from scratch
-│   ├── plot_her.py               # Hindsight experience replay: every agent with hindsight goals in its replay batches against without
+│   ├── plot_her.py               # Hindsight experience replay: the agents with and without hindsight goals, or the baseline with several hindsight shares
+│   ├── evaluate_goal_navigation.py   # Navigation test: the trained baseline agents are asked to walk to every free cell of the grid
 │   ├── statistical_analysis.py   # Paired Wilcoxon test: reward shaping vs baseline across seeds
 │   └── architecture_diagram.py   # Draws the architecture figure of the VQ-VAE agent
 ├── .github/workflows/
@@ -406,7 +430,8 @@ Capabilities_In_Reinforcement_Learning/
 │   ├── run_learned_penalty_experiments.yml   # Baseline vs manual penalty vs learned penalty
 │   ├── run_large_minigrid_experiments.yml    # The same three agents on DoorKey NxN, PutNextLocal, UnlockPickup, Maze 4 / 9 Rooms of a chosen size
 │   ├── run_transfer_learning.yml             # Transfer learning: the three agents moved to another seed of the same or of the other environment (Empty, DoorKey)
-│   ├── run_her_experiments.yml               # Hindsight experience replay: the three agents with and without --her on DoorKey or Empty of a chosen size
+│   ├── run_her_share_search.yml              # Hindsight experience replay: the baseline with several shares of hindsight goals (run first)
+│   ├── run_her_experiments.yml               # Hindsight experience replay: baseline, baseline + HER, reward shaping, learned penalty with and without HER for its critic
 │   ├── run_q_value_visualization.yml         # Visualizing Q values: baseline vs reward shaping
 │   ├── run_atari_learned_penalty.yml         # Atari: baseline vs learned penalty on raw frames and/or VQ-VAE codes
 │   └── run_minatar_learned_penalty.yml       # MinAtar: baseline vs learned penalty
@@ -426,7 +451,8 @@ Capabilities_In_Reinforcement_Learning/
     │   ├── action_freq/          # Irrelevant-action report
     │   └── learned_penalty/      # The learned penalty over training and on the grid (penalty maps); stuck rate and episode length of every agent
     ├── plots_transfer_learning_<grid>_<action set>_actions_<timestamp>/       # Transfer learning: transferred against from scratch, per agent and kind of transfer
-    ├── plots_her_<environment>_<grid>_<timestamp>/                           # Hindsight experience replay: with against without, per agent
+    ├── plots_her_share_search_<environment>_<grid>_<timestamp>/              # Hindsight experience replay: the baseline with several hindsight shares, and the navigation test
+    ├── plots_her_<environment>_<grid>_<timestamp>/                           # Hindsight experience replay: the agents with and without hindsight goals, and the navigation test
     ├── plots_atari_learned_penalty_<game>_<timestamp>/   # Atari: return, episode length, penalty outputs, shares and loss
     └── plots_minatar_learned_penalty_<game>_<timestamp>/ # MinAtar: the same figures
 ```
@@ -466,7 +492,8 @@ of seeds. The workflow trains its agents in parallel, draws the plots and commit
 | Run Atari Learned-Penalty Experiments | Double DQN baseline (18 actions), learned penalty on raw frames and/or VQ-VAE codes | the learned penalty on one Atari game; inputs: game, state space, seeds, steps (jobs stop after 6 hours; long runs go to `hpc/ozstar/`) |
 | Run MinAtar Learned-Penalty Experiments | Double DQN baseline, learned penalty | the learned penalty on one MinAtar game without a VQ-VAE; inputs: game, seeds, steps (1M by default) |
 | Run Transfer Learning Experiments | Double DQN baseline, reward shaping, learned penalty, each from scratch and from its run on another layout | whether a trained agent learns another seed of Empty or DoorKey, or the other environment, faster and more stably; inputs: grid size, number of seed pairs, action set |
-| Run Hindsight Experience Replay Experiments | Double DQN baseline, reward shaping, learned penalty, each with hindsight goals in its replay batches (`--her`) and without | whether replaying failed episodes as successes for the cells the agent did reach helps on a grid where the real goal is rarely found; inputs: environment, grid size, number of seeds |
+| Search the Hindsight Share | Double DQN baseline + HER with several shares of hindsight goals, and the baseline without | which share of a replay batch should get a hindsight goal (the value then goes into `HER_SHARE`); inputs: environment, grid size, shares, number of seeds |
+| Run Hindsight Experience Replay Experiments | Double DQN baseline, baseline + HER, reward shaping, learned penalty, learned penalty whose critic has hindsight goals | whether replaying failed episodes as successes for the cells the agent did reach helps on a grid where the real goal is rarely found, and how well the trained baseline agents walk to other goal cells; inputs: environment, grid size, number of seeds |
 
 ### Locally
 
@@ -481,8 +508,12 @@ python src/ddqn_learned_penalty.py --env-id MiniGrid-DoorKey-6x6-v0 --seed 1 --f
 # Transfer learning: the same agent on another layout (seed 2), started from the networks of its seed-1 run
 python src/ddqn_learned_penalty.py --env-id MiniGrid-DoorKey-6x6-v0 --seed 2 --fixed-layout --exp-name ddqn_learned_penalty_from_DoorKey --load-model "results/<folder of the seed-1 run>/q_net.pt"
 
-# Hindsight experience replay: the same agent with hindsight goals in its replay batches
-python src/ddqn_baseline.py --env-id MiniGrid-DoorKey-20x20-v0 --seed 1 --fixed-layout --her --exp-name ddqn_baseline_her
+# Hindsight experience replay: the baseline with hindsight goals in its replay batches
+python src/ddqn_baseline_her.py --env-id MiniGrid-DoorKey-20x20-v0 --seed 1 --fixed-layout
+# The learned penalty with hindsight goals for its critic
+python src/ddqn_learned_penalty.py --env-id MiniGrid-DoorKey-20x20-v0 --seed 1 --fixed-layout --her --exp-name ddqn_learned_penalty_her
+# Navigation test of the trained baseline agents in results/: the goal is moved to every free cell
+python src/evaluate_goal_navigation.py --env-id MiniGrid-DoorKey-20x20-v0
 
 # Training curves
 python src/plot_comparison.py --env-id MiniGrid-DoorKey-6x6-v0
@@ -513,7 +544,7 @@ Each training run creates a timestamped folder under `results/`:
 results/MiniGrid-DoorKey-6x6-v0__ddqn_learned_penalty__1__1718300000/
 ├── config.json           # All hyperparameters used
 ├── episodes.csv          # Per-episode: original return, shaped return, length, goal reached, epsilon
-├── metrics.csv           # Per-interval: TD loss, Q-values, stuck rate, mean penalty; learned penalty: the penalty size for stuck, moving and greedily chosen transitions, its loss, the critic's TD loss, Q-value and goal rate; with --her: the share of a batch given a hindsight goal and the share that reached it
+├── metrics.csv           # Per-interval: TD loss, Q-values, stuck rate, mean penalty; learned penalty: the penalty size for stuck, moving and greedily chosen transitions, its loss, the critic's TD loss, Q-value and goal rate; with --her: the share of a batch given a hindsight goal and the share that reached it (learned penalty: of the critic's batch)
 ├── critic_net.pt         # Learned penalty only: the critic, a baseline agent trained beside the actor (q_net.pt is then the actor)
 ├── q_net.pt              # Saved Q-network weights
 ├── state_action_counts*.npy   # How often each action was taken in each cell, direction and task stage
@@ -541,11 +572,15 @@ Empty → Empty, DoorKey → Empty, Empty → DoorKey), mean over the seed pairs
 - `transfer_summary.csv` — one row per run: the goal rate in the first tenth of training (the head start), the mean goal rate over training, the steps until the goal rate first reaches 0.9, the goal rate of all episodes after that (below 0.9: the agent lost the goal again), and the goal rate in the last quarter.
 
 ### Hindsight-Experience-Replay Plots
-In `plots/plots_her_<environment>_<grid>_<timestamp>/`, over training, mean over the seeds:
-- `her_goal_rate.png`, `her_episodic_return.png` — one panel per agent: goal rate (for the real goal) and original return with hindsight goals (colour) and without (grey, dashed).
-- `her_hindsight_goals.png` — the runs with `--her`: the share of a replay batch that was given a hindsight goal, and the share that reached it (got the goal reward), per agent.
-- `her_learned_penalty.png` — the penalty size the learned-penalty agent's network gives the transitions that change nothing and the moving ones, with and without hindsight goals.
-- `her_summary.csv` — one row per run (agent, seed, her or plain): steps, last logged step (far below the steps: the run was stopped by the time limit), number of episodes, step of the first goal, goal rate of all episodes and of those in the last quarter of the run.
+In `plots/plots_her_<environment>_<grid>_<timestamp>/` (the agents) and
+`plots/plots_her_share_search_<environment>_<grid>_<timestamp>/` (the baseline with several hindsight shares, one curve
+per share), over training, mean over the seeds:
+- `her_goal_rate.png`, `her_episodic_return.png` — goal rate (for the real goal) and original return of every agent in one panel; one colour per agent, solid with hindsight goals, dashed without.
+- `her_hindsight_goals.png` — the runs with hindsight goals: the share of a replay batch that was given one, and the share that reached it (got the goal reward).
+- `her_learned_penalty.png` — the learned-penalty agent with and without hindsight goals for its critic: the critic's own goal rate, and the penalty size the network gives the transitions that change nothing and the moving ones.
+- `her_summary.csv` — one row per run (agent, seed): steps, last logged step (far below the steps: the run was stopped by the time limit), number of episodes, step of the first goal, goal rate of all episodes and of those in the last quarter of the run.
+- `goal_navigation.png` — the navigation test: one map per trained baseline run (rows: seeds, columns: agents), every free cell coloured by whether the greedy agent reached it from the start when the goal was moved there.
+- `goal_navigation.csv` — one row per run: number of goal cells, share reached (all cells; in DoorKey also the cells of the start room and those behind the door), whether the real goal was reached, mean steps of the reached ones. `goal_navigation_cells.csv` has one row per goal cell.
 
 ### Atari and MinAtar Learned-Penalty Plots
 In `plots/plots_atari_learned_penalty_<game>_<timestamp>/` or `plots/plots_minatar_learned_penalty_<game>_<timestamp>/`,

@@ -1,18 +1,24 @@
 name: Run Hindsight Experience Replay Experiments (MiniGrid)
 
-# Does an agent learn a grid better when its failed episodes are replayed as successes for the cells it did reach?
-# Three Double DQN agents (ddqn_baseline, ddqn_reward_shaping, ddqn_learned_penalty; see
-# run_learned_penalty_experiments.yml) on ONE environment, DoorKey or Empty of a chosen size, each trained twice on
-# the same seeds:
-#   her      with --her: 80 % of every replay batch is given a hindsight goal, the cell the agent stood in at a
-#            later step of the same episode; the goal is redrawn in that cell in s and s', and the step that reaches
-#            it gets the goal reward (HER_SHARE and ReplayBuffer.sample in src/dqn_common.py)
-#   plain    without: the reference
-#   plot     the two against each other, per agent
-# Everything else is the same in both: the environment, the real goal the agent acts on and is measured on, the
+# Does hindsight experience replay help on a large grid?  Five runs per seed on ONE environment, DoorKey or Empty of a
+# chosen size:
+#   ddqn_baseline              the Double DQN baseline
+#   ddqn_baseline_her          the baseline with hindsight goals: a share (HER_SHARE in src/dqn_common.py) of every
+#                              replay batch is given the cell the agent stood in at a later step of the same episode
+#                              as its goal; the goal is redrawn there in s and s', and the step that reaches it gets
+#                              the goal reward (ReplayBuffer.sample).  Its Q-network is a universal value function
+#                              approximator Q(s, goal, a): the goal is a cell of its input image.
+#   ddqn_reward_shaping        the manual stuck penalty (no hindsight goals: its reward carries a penalty)
+#   ddqn_learned_penalty       the learned penalty
+#   ddqn_learned_penalty_her   the learned penalty with hindsight goals in the batches of its CRITIC only (the critic
+#                              is a baseline agent on the original reward); the actor's buffer never gets them
+#   plot                       all of them against each other, and the navigation test: the trained baseline agents
+#                              are asked to walk to every free cell of the grid (src/evaluate_goal_navigation.py)
+# Everything else is the same in all runs: the environment, the real goal every agent acts on and is measured on, the
 # networks and all hyperparameters.  Training length and exploration follow from the grid size inside
 # src/dqn_common.py (parse_args): 2,000,000 steps for a 20x20 grid.
 # Every run uses --fixed-layout, so a seed is one layout (walls, door, key, agent's start).
+# The share of hindsight goals is searched first with run_her_share_search.yml; the value found goes into HER_SHARE.
 #
 # A GitHub job ends after 6 hours.  The training step is therefore stopped after 5 h 40 min and whatever the run has
 # logged by then is still uploaded and plotted (the curves; not the trained networks, which are saved at the end).
@@ -34,7 +40,7 @@ on:
         required: false
         default: '20'
       num_seeds:
-        description: 'Number of seeds to run (1 to 10); every seed is 6 jobs (3 agents, with and without --her)'
+        description: 'Number of seeds to run (1 to 10); every seed is 5 jobs'
         required: false
         default: '3'
 
@@ -73,14 +79,13 @@ jobs:
           echo "seeds=[$(seq -s, 1 "$N")]" >> "$GITHUB_OUTPUT"
 
   train:
-    name: ${{ matrix.agent }}, ${{ matrix.replay }} (seed ${{ matrix.seed }})
+    name: ${{ matrix.agent }} (seed ${{ matrix.seed }})
     needs: setup
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false  # If one run fails, keep running the others
       matrix:
-        agent: [ddqn_baseline, ddqn_reward_shaping, ddqn_learned_penalty]
-        replay: [her, plain]
+        agent: [ddqn_baseline, ddqn_baseline_her, ddqn_reward_shaping, ddqn_learned_penalty, ddqn_learned_penalty_her]
         seed: ${{ fromJSON(needs.setup.outputs.seeds) }}
 
     steps:
@@ -100,23 +105,25 @@ jobs:
         # stopped here, before GitHub ends the whole job at 6 hours, so that the upload below still runs
         timeout-minutes: 340
         run: |
-          # The experiment name marks the runs with hindsight goals (<agent>_her); the plot script reads it.
-          # The runs without keep the agent's own name.
-          HER_ARGS=""
-          if [ "${{ matrix.replay }}" = "her" ]; then
-            HER_ARGS="--her --exp-name ${{ matrix.agent }}_her"
+          # Every agent has its own script, except the learned penalty with hindsight goals for its critic: that is
+          # ddqn_learned_penalty.py with --her, under its own experiment name (the plot script reads the name).
+          SCRIPT="${{ matrix.agent }}.py"
+          EXTRA_ARGS=""
+          if [ "${{ matrix.agent }}" = "ddqn_learned_penalty_her" ]; then
+            SCRIPT="ddqn_learned_penalty.py"
+            EXTRA_ARGS="--her --exp-name ddqn_learned_penalty_her"
           fi
-          python src/${{ matrix.agent }}.py \
+          python "src/$SCRIPT" \
             --env-id "${{ needs.setup.outputs.env_id }}" \
             --seed ${{ matrix.seed }} \
             --fixed-layout \
-            $HER_ARGS
+            $EXTRA_ARGS
 
       - name: Upload Run Results
         if: always()  # also after a run that was stopped by the time limit: its episodes.csv and metrics.csv are complete up to that step
         uses: actions/upload-artifact@v4
         with:
-          name: result_her_${{ matrix.replay }}_${{ matrix.agent }}_seed${{ matrix.seed }}
+          name: result_her_${{ matrix.agent }}_seed${{ matrix.seed }}
           path: results/
           if-no-files-found: ignore
           retention-days: 14
@@ -157,12 +164,13 @@ jobs:
 
       - name: Generate Hindsight-Experience-Replay Plots
         run: |
-          # Goal rate and return with and without hindsight goals per agent, what the relabelling did to the batches,
-          # the learned penalty in both, and the numbers behind them (her_summary.csv)
           SIZE="${{ github.event.inputs.size || '20' }}"
-          python src/plot_her.py \
-            --env-id "${{ needs.setup.outputs.env_id }}" \
-            --plots-dir "plots/plots_her_${{ github.event.inputs.environment || 'DoorKey' }}_${SIZE}x${SIZE}_$(date +'%Y%m%d_%H%M%S')"
+          PLOTS_DIR="plots/plots_her_${{ github.event.inputs.environment || 'DoorKey' }}_${SIZE}x${SIZE}_$(date +'%Y%m%d_%H%M%S')"
+          # Goal rate and return of all agents, what the relabelling did to the batches, the learned penalty with and
+          # without hindsight goals for its critic, and the numbers behind them (her_summary.csv)
+          python src/plot_her.py --env-id "${{ needs.setup.outputs.env_id }}" --plots-dir "$PLOTS_DIR"
+          # Navigation test of the two baseline agents: the goal is moved to every free cell, the agent acts greedily
+          python src/evaluate_goal_navigation.py --env-id "${{ needs.setup.outputs.env_id }}" --plots-dir "$PLOTS_DIR"
 
       - name: Commit and Push Plots
         run: |
