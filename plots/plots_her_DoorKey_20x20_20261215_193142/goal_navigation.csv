@@ -1,0 +1,7 @@
+agent,seed,goal_cells,reached_share,real_goal_reached,reached_share_start_room,reached_share_behind_door,mean_steps_when_reached
+ddqn_baseline,1,304,0.0625,0,0.13380281690140844,0.0,11.0
+ddqn_baseline,2,304,0.0,0,0.0,0.0,
+ddqn_baseline,3,304,0.0,0,0.0,0.0,
+ddqn_baseline_her,1,304,0.0,0,0.0,0.0,
+ddqn_baseline_her,2,304,0.019736842105263157,0,0.024,0.0,5.666666666666667
+ddqn_baseline_her,3,304,0.039473684210526314,0,0.05172413793103448,0.0,6.5
