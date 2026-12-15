@@ -189,7 +189,6 @@ reads two of them and their difference both ways ([section 8](#8-the-learned-pen
 
 ```
 gym.make(env_id)
-  -> GoalDistanceWrapper              only with --goal-distance-fraction F < 1: the goal moved towards the agent's start
   -> MarkovianStepPenaltyWrapper      reward: +1 at the goal, -0.01 otherwise
   -> MiniGridActionSubsetWrapper      only the actions of the task
   -> FullyObsWrapper                  the whole grid instead of the agent's 7x7 view
@@ -262,6 +261,7 @@ observation (112 / 196 / 304) -> Linear(256) -> ReLU -> Linear(256) -> ReLU -> L
 | Learning rate (Adam) | 0.0003 (0.00171 until 2026-12-09, see the note below the table) |
 | Discount factor $\gamma$ | 0.95 |
 | Replay buffer | 30,000 transitions, sampled uniformly |
+| Hindsight goals (`--her` only) | 80 % of a batch (`HER_SHARE`), see below |
 | Batch size | 128 |
 | Learning starts | after 2,000 steps |
 | Train frequency | one gradient step every 10 environment steps |
@@ -320,13 +320,50 @@ was the learning rate described above.)
 4. Compute the penalty of the transition, depending on the agent ([section 7](#7-the-agents)).
 5. Store the transition in the replay buffer.
 6. At the end of an episode, write one row to `episodes.csv` and reset the environment.
-7. Every 10 steps, after the first 2,000: sample a batch, build the TD target, take one Adam step on the TD loss
+7. Every 10 steps, after the first 2,000: sample a batch (with `--her` part of it is given a hindsight goal, see
+   below), build the TD target, take one Adam step on the TD loss
    (`td_update`). The learned-penalty agent runs a second agent, the critic, beside this one: the critic takes its
    own environment step at every step and this TD step on a batch of its own buffer; the actor takes it on the
    shaped reward, or, in the penalty network's turns, the penalty network takes a gradient step instead
    ([section 8.3](#83-the-three-updates)).
 8. Every 264 steps: copy $Q_\theta$ into the target network (and the critic into its target copy).
 9. Every 1,000 steps: write one row to `metrics.csv`.
+
+**Hindsight experience replay (`--her`; Andrychowicz et al. 2017).** On a large grid nearly every episode ends
+without the goal, so every stored reward is −0.01. Such an episode still shows how to reach every cell the agent
+walked to, and the goal is a cell of the observation image, so a stored transition can be redrawn as a transition
+towards one of those cells. All of it happens in `ReplayBuffer.sample`, on the copy of the batch; the buffer keeps
+every transition once, as it happened. For each transition of a batch, with $c_k$ the agent's cell after step $k$ of
+its episode and $T$ the last step of that episode (the newest step, if the episode is still running):
+
+1. Draw a later step $t'$ uniformly from $t, \dots, T$ (the paper's "future" rule); the hindsight goal is
+   $g = c_{t'}$. Later steps of the same episode were added after step $t$, so they are still in the buffer.
+2. The goal can be drawn if the cell $g$ is empty in $s$, and empty or the agent's in $s'$. That leaves out the cell
+   of the key or the door (the goal would erase them), the cell the agent already stands in, and the real goal's own
+   cell (the transition that reached the real goal keeps it).
+3. With probability 0.8 (`HER_SHARE`: 4 hindsight goals for every real one), and if the goal can be drawn: the real
+   goal's cell is drawn empty in $s$ and $s'$, and the goal is drawn in $g$ in $s$, and in $s'$ unless the agent
+   stands on it there (an agent on the goal hides it, as in MiniGrid).
+4. If $s'$ shows the agent in $g$, the step reached the hindsight goal: the stored reward, which is −0.01 plus the
+   penalty of the transition, becomes +1 plus that penalty, and `terminated` becomes 1. Otherwise both stay.
+
+Every other transition of the batch keeps the real goal. The network is the same (the goal was always in its input),
+the agent always acts on the real goal, and `episodes.csv` counts only the real goal. For the bookkeeping the buffer
+stores, with every transition, the agent's cell in $s'$, the transition's running number and the number of the last
+transition of its episode (`end_episode`, called when an episode ends). The learned-penalty agent relabels the
+batches of both buffers for the TD steps of the critic and the actor, and the penalty stored with an actor
+transition stays with it; the penalty network's own step takes the batch as stored, because it looks the states up
+in the transition table, which holds them with the real goal. `--her` needs a task that is "walk to the goal cell":
+Empty or DoorKey.
+
+Checked against the environment: every relabelled transition of 4,000 to 16,000 sampled ones on DoorKey 6×6, 8×8,
+20×20 and Empty 8×8 equals the transition the real environment makes from the same state with its goal moved to that
+cell ($s$, $s'$, reward, `terminated`). Without `--her` a run is the same, value for value, as before the option
+existed. Measured on random 4,000-step episodes of DoorKey 20×20: 98 % of the drawn cells are free (so about 78 % of a
+batch is relabelled), 0.3 to 0.4 % of the relabelled transitions reach their goal (0.7 % on Empty 20×20), which is
+about one transition in every second or third batch of 128, and the hindsight goal lies 7 to 10 cells from the agent
+on average. On a small grid the agent stays in few cells and far fewer transitions are relabelled (20 to 50 % of a
+batch on DoorKey 6×6). `metrics.csv` logs both shares for the last batch (`hindsight_share`, `hindsight_reached`).
 
 **Reproducibility.** `--seed` seeds Python, NumPy, PyTorch and the environment's action sampler. The same seed also
 fixes the layout when `--fixed-layout` is set.
@@ -722,12 +759,12 @@ the game's random number generator, hence it is exact once sticky actions are sw
 ## 10. GitHub workflows and the HPC launcher
 
 The eight workflows in `.github/workflows/` are started by hand (`workflow_dispatch`) from the Actions tab. Four
-train the MiniGrid agents from scratch (the table below); two start MiniGrid agents from trained networks (transfer
-learning between layouts, and a curriculum that moves the goal away from the agent's start) and two run one Atari
-or one MinAtar game, and are described after the table.
+train the MiniGrid agents from scratch (the table below); one starts MiniGrid agents from trained networks (transfer
+learning between layouts), one trains them with and without hindsight experience replay, and two run one Atari or
+one MinAtar game; these four are described after the table.
 
 **Inputs of the MiniGrid workflows** (`run_large_minigrid_experiments.yml`, `run_transfer_learning.yml` and
-`run_curriculum_learning.yml` have their own, described below):
+`run_her_experiments.yml` have their own, described below):
 
 | Input | Meaning | Default |
 |---|---|---|
@@ -840,65 +877,36 @@ the comparison of their transferred curves and of their gains with each other. F
 are moved at once (the actor's Q-network and the penalties); `transfer_learned_penalty.png` shows the second one on
 its own.
 
-**`run_curriculum_learning.yml`** asks whether an agent learns the 20×20 grid better when the goal first lies near
-its start and is moved away in steps. The training steps of a 20×20 run are split over four stages on the same grid,
-with the goal at 25 %, 50 % and 75 % of the way from the agent's start and, in the last stage, in its own cell; every
-stage starts from the networks of the stage before with `--load-model`
-([section 6](#6-the-q-network-and-the-training-loop)). The reference is the plain run from scratch with the steps of
-the four stages together. Inputs: `environment` (DoorKey, the default, or Empty, both 20×20), `stage_timesteps` (the
-steps of the four stages, default `500000,500000,500000,500000`, whose sum 2,000,000 is the length of a 20×20 run)
-and `num_seeds` (default 3). Every run uses `--fixed-layout`, so a seed is one layout in all stages and in the
-reference.
+**`run_her_experiments.yml`** asks whether an agent learns a grid better with hindsight experience replay
+([section 6](#6-the-q-network-and-the-training-loop)). Every agent is trained twice on the same seeds on one
+environment: with `--her` under the experiment name `<agent>_her`, and without under its own name. Nothing else
+differs between the two. Inputs: `environment` (DoorKey, the default, or Empty), `size` (side of the whole grid,
+default 20) and `num_seeds` (default 3). Every run uses `--fixed-layout`; training length and exploration follow from
+the grid size (`parse_args`).
 
-*Where the goal is put (`--goal-distance-fraction F`, `GoalDistanceWrapper`).* After every reset the wrapper finds a
-shortest path from the agent's start to the goal's own cell by breadth-first search over the cells that are not
-walls (the door and the key's cell count as free), $L$ cells long, and moves the goal to the cell
-$\max(1, \text{round}(F \cdot L))$ cells along it, or to the next free cell of the path if that one holds the key or
-the door. The observation of the reset is then generated again. Nothing else changes: the layout, the step limit, the
-reward and the observation length are those of the plain run, and with $F = 1$ (the default) the wrapper is not
-added at all. In DoorKey the path leads through the door, so the first goals lie in the agent's room, where neither
-the key nor the door is needed; the stage at which the goal first lies behind the door depends on the layout:
+1. `setup`: the environment id and the seeds 1 … N.
+2. `train`: one job per (agent, her / plain, seed), 6 jobs per seed.
+3. `plot`: `plot_her.py` writes `plots/plots_her_<environment>_<grid>_<timestamp>/`.
 
-| DoorKey 20×20, seed | Path length $L$ | Cells from the start to the goal at 25 % / 50 % / 75 % | First stage with the goal behind the door |
-|---|---|---|---|
-| 1 | 45 | 11 / 22 / 34 | 2 |
-| 2 | 31 | 8 / 16 / 23 | 3 |
-| 3 | 32 | 8 / 16 / 24 | 2 |
-
-1. `setup`: the environment id, the steps of every stage, their sum, and the seeds 1 … N.
-2. `scratch`: one job per (agent, seed): the plain run from scratch, the sum of the stage steps.
-3. `stage_1` … `stage_4`: one job per (agent, seed) each, under the experiment name `<agent>_curriculum_stage<k>`.
-   `stage_1` trains from scratch with `--goal-distance-fraction 0.25`; `stage_2` (0.5), `stage_3` (0.75) and
-   `stage_4` (1.0) wait for the stage before, download the artifact of the same agent and seed and start from its
-   `q_net.pt` (the learned-penalty agent also from `critic_net.pt` and `penalty_net.pt` next to it).
-4. `plot`: `plot_curriculum_learning.py` writes `plots/plots_curriculum_learning_<environment>_<timestamp>/`.
-
-A stage is a run of its own: its epsilon starts at 0.3 (stage 1: 1.0) and decays over 80 % of the stage to 0.1, the
-settings `parse_args` gives a 20×20 grid; its replay buffer and optimizer start empty; the learned penalty's schedule
-(warm-up, turns, final actor phase) runs once per stage, with the loaded penalties in the warm-up
-([section 8.2](#82-the-schedule)). The stages are separate jobs because of the 6-hour limit of a job; every training
-step is stopped after 5 h 40 min, and a stage that is stopped saves no networks, so the next stage of that agent and
-seed fails at the missing `q_net.pt`. Measured locally on one CPU thread on 20×20, the learned-penalty agent takes 10
-to 15 ms per step outside the penalty network's turns and about 40 ms inside them: a 500,000-step stage of that agent
-takes about 3 hours, and its 2,000,000-step reference about 11, so that reference is stopped near half of its steps
-and its curve ends there. A stage waits for all runs of the stage before, so the whole workflow takes about four
-times the learned-penalty agent's stage.
+Every training step is stopped after 5 h 40 min, before the 6-hour limit of a job, and what it logged is still
+plotted. Measured locally on one CPU thread on 20×20, the learned-penalty agent takes 10 to 15 ms per step outside the
+penalty network's turns and about 40 ms inside them, about 11 hours for its 2,000,000 steps, so its curves end near
+half, with and without `--her`. The relabelling itself costs little next to the gradient step.
 
 | Output | Content |
 |---|---|
-| `curriculum_goal_rate.png`, `curriculum_episodic_return.png` | one panel per agent, x axis = all training steps with the start of every stage marked: goal rate / original return of the curriculum, in every stage for the goal of that stage, and of the run from scratch (grey, dashed); moving average over 20 episodes, mean over the seeds |
-| `curriculum_target_goal.png` | the goal rate with the goal in its own cell only, all agents in one panel: the last stage of the curriculum (solid, drawn where it lies in the curriculum) and the run from scratch (dashed) |
-| `curriculum_learned_penalty.png` | `penalty_stuck` and `penalty_move` of the learned-penalty agent over the stages (green) and from scratch (grey) |
-| `curriculum_summary.csv` | one row per run: `agent`, `seed`, `start` (curriculum / scratch), `goal_distance` (25 % … 100 %), `total_timesteps`, `last_logged_step` (far below `total_timesteps`: the run was stopped by the time limit), `episodes`, `goal_rate` (all episodes), `final_goal_rate` (episodes of the last quarter of the run) |
+| `her_goal_rate.png`, `her_episodic_return.png` | one panel per agent: goal rate (the real goal) / original return with hindsight goals (colour) and without (grey, dashed); moving average over 20 episodes, mean over the seeds |
+| `her_hindsight_goals.png` | the runs with `--her`, one curve per agent: `hindsight_share` (share of a batch that was given a hindsight goal) and `hindsight_reached` (share that reached it) |
+| `her_learned_penalty.png` | `penalty_stuck` and `penalty_move` of the learned-penalty agent with hindsight goals (green) and without (grey) |
+| `her_summary.csv` | one row per run: `agent`, `seed`, `replay` (her / plain), `total_timesteps`, `last_logged_step` (far below `total_timesteps`: the run was stopped by the time limit), `episodes`, `first_goal_step` (empty: the goal was never reached), `goal_rate` (all episodes), `final_goal_rate` (episodes of the last quarter of the run) |
 
-*Reading it.* Only the last stage has the goal of the reference, so the comparison is the last part of the curriculum
-curve against the end of the reference curve: the same total number of steps, spent differently. The goal rate of
-stages 1 to 3 is the rate for a nearer goal and says nothing against the reference. As in the transfer workflow, a
-stage that starts from loaded networks explores less (epsilon from 0.3) than a run from scratch, for every agent
-alike, and what separates the agents is how their curriculum curves compare with each other. In DoorKey a network
-that has learned to walk to a goal in the agent's room has learned nothing about the key and the door: the stage in
-which the goal first lies behind the door has to find them with that reduced exploration, and its old goal cell is
-then empty.
+*Reading it.* Both curves of a panel count the real goal, on the same layouts with the same exploration, so their
+gap is what the hindsight goals did. `first_goal_step` is the same with and without them as long as no gradient step
+has changed the greedy actions, and later shows whether the agent finds the goal sooner. `hindsight_reached` near 0
+means the batches held almost no rewarded transition: the agent stood still or walked in circles. In DoorKey a
+hindsight goal is a cell, not "the key is picked up" or "the door is open": cells behind the door only become
+hindsight goals in an episode in which the agent went through the door, so until exploration has opened the door
+once, the hindsight goals all lie in the agent's own room.
 
 **`run_minatar_learned_penalty.yml`** runs [section 9.3](#93-the-learned-penalty-on-minatar) on one game
 (`requirements_minatar.txt`): inputs `game` (breakout, freeway, asterix, seaquest, space_invaders), `num_seeds`
@@ -920,7 +928,7 @@ Each training run writes a folder `results/<env_id>__<agent>__<seed>__<timestamp
 |---|---|
 | `config.json` | every setting of the run |
 | `episodes.csv` | one row per episode: step, original return, shaped return, length, goal reached, epsilon |
-| `metrics.csv` | one row per 1,000 steps: TD loss, mean and maximum Q-value, share of steps with an unchanged observation, mean penalty; for the learned penalty also the network's mean output for the transitions that change nothing, for the moving ones and for those chosen greedily, its loss, and the critic's TD loss, mean Q-value and goal rate ([section 8.4](#84-what-is-recorded)) |
+| `metrics.csv` | one row per 1,000 steps: TD loss, mean and maximum Q-value, share of steps with an unchanged observation, mean penalty; for the learned penalty also the network's mean output for the transitions that change nothing, for the moving ones and for those chosen greedily, its loss, and the critic's TD loss, mean Q-value and goal rate ([section 8.4](#84-what-is-recorded)); with `--her` also the share of the last batch that was given a hindsight goal and the share that reached it |
 | `q_net.pt` | the trained Q-network (learned penalty: the actor) |
 | `critic_net.pt` | learned penalty only: the critic, a baseline agent trained beside the actor on the original reward |
 | `state_action_counts*.npy` | how often each action was taken in each (cell, direction, stage): whole training, last half, last quarter |
@@ -949,7 +957,7 @@ without the VQ-VAE ones, in `results/minatar_<game>__<agent>__<seed>__<timestamp
 | `src/dqn_atari_vqvae_masked.py`, `src/dqn_atari_baseline.py` | Atari agents with the VQ-VAE hand rule, and the minimal-action-set benchmark |
 | `src/dqn_atari_learned_penalty.py` | Atari Double DQN (18 actions) with the learned penalty on raw frames or VQ-VAE codes ([section 9.2](#92-the-learned-penalty-on-atari)), and its baseline |
 | `src/dqn_minatar_learned_penalty.py` | MinAtar Double DQN with the learned penalty, $s'_a$ from a copy of the game ([section 9.3](#93-the-learned-penalty-on-minatar)), and its baseline |
-| `src/plot_*.py`, `src/statistical_analysis.py` | plots and the significance test (`plot_game_learned_penalty.py` for the Atari and MinAtar runs, `plot_transfer_learning.py` for the transfer-learning workflow, `plot_curriculum_learning.py` for the curriculum-learning workflow) |
+| `src/plot_*.py`, `src/statistical_analysis.py` | plots and the significance test (`plot_game_learned_penalty.py` for the Atari and MinAtar runs, `plot_transfer_learning.py` for the transfer-learning workflow, `plot_her.py` for the hindsight-experience-replay workflow) |
 | `src/architecture_diagram.py` | draws the architecture figure of the VQ-VAE agent |
 | `src/continuous_to_discrete_state*.ipynb` | notebooks exploring VQ-VAE discretisation |
 | `.github/workflows/` | the eight workflows of [section 10](#10-github-workflows-and-the-hpc-launcher) |

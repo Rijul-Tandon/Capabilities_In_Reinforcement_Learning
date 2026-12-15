@@ -1,0 +1,175 @@
+name: Run Hindsight Experience Replay Experiments (MiniGrid)
+
+# Does an agent learn a grid better when its failed episodes are replayed as successes for the cells it did reach?
+# Three Double DQN agents (ddqn_baseline, ddqn_reward_shaping, ddqn_learned_penalty; see
+# run_learned_penalty_experiments.yml) on ONE environment, DoorKey or Empty of a chosen size, each trained twice on
+# the same seeds:
+#   her      with --her: 80 % of every replay batch is given a hindsight goal, the cell the agent stood in at a
+#            later step of the same episode; the goal is redrawn in that cell in s and s', and the step that reaches
+#            it gets the goal reward (HER_SHARE and ReplayBuffer.sample in src/dqn_common.py)
+#   plain    without: the reference
+#   plot     the two against each other, per agent
+# Everything else is the same in both: the environment, the real goal the agent acts on and is measured on, the
+# networks and all hyperparameters.  Training length and exploration follow from the grid size inside
+# src/dqn_common.py (parse_args): 2,000,000 steps for a 20x20 grid.
+# Every run uses --fixed-layout, so a seed is one layout (walls, door, key, agent's start).
+#
+# A GitHub job ends after 6 hours.  The training step is therefore stopped after 5 h 40 min and whatever the run has
+# logged by then is still uploaded and plotted (the curves; not the trained networks, which are saved at the end).
+# The learned-penalty agent is the slow one: on 20x20 it does not finish its 2,000,000 steps in that time.
+
+on:
+  workflow_dispatch:  # Trigger manually from GitHub UI or `gh workflow run`
+    inputs:
+      environment:
+        description: 'Task'
+        required: false
+        default: 'DoorKey'
+        type: choice
+        options:
+          - DoorKey
+          - Empty
+      size:
+        description: 'N: side of the whole grid, walls included (6, 8, 10, 20, ...)'
+        required: false
+        default: '20'
+      num_seeds:
+        description: 'Number of seeds to run (1 to 10); every seed is 6 jobs (3 agents, with and without --her)'
+        required: false
+        default: '3'
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  setup:
+    # Turns the inputs into the environment id and the seed list [1, ..., N].
+    name: Resolve environment id and seed list
+    runs-on: ubuntu-latest
+    outputs:
+      env_id: ${{ steps.resolve.outputs.env_id }}
+      seeds: ${{ steps.resolve.outputs.seeds }}
+    steps:
+      - id: resolve
+        run: |
+          SIZE="${{ github.event.inputs.size || '20' }}"
+          if ! [ "$SIZE" -ge 5 ] 2>/dev/null; then
+            echo "size must be an integer of at least 5, got '$SIZE'"
+            exit 1
+          fi
+          # the id carries the size; src/dqn_common.py (register_env) builds the environment from it
+          if [ "${{ github.event.inputs.environment || 'DoorKey' }}" = "Empty" ]; then
+            echo "env_id=MiniGrid-Empty-Random-${SIZE}x${SIZE}-v0" >> "$GITHUB_OUTPUT"
+          else
+            echo "env_id=MiniGrid-DoorKey-${SIZE}x${SIZE}-v0" >> "$GITHUB_OUTPUT"
+          fi
+
+          N="${{ github.event.inputs.num_seeds || '3' }}"
+          if ! [ "$N" -ge 1 ] 2>/dev/null; then
+            echo "num_seeds must be a positive integer, got '$N'"
+            exit 1
+          fi
+          if [ "$N" -gt 10 ]; then N=10; fi
+          echo "seeds=[$(seq -s, 1 "$N")]" >> "$GITHUB_OUTPUT"
+
+  train:
+    name: ${{ matrix.agent }}, ${{ matrix.replay }} (seed ${{ matrix.seed }})
+    needs: setup
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false  # If one run fails, keep running the others
+      matrix:
+        agent: [ddqn_baseline, ddqn_reward_shaping, ddqn_learned_penalty]
+        replay: [her, plain]
+        seed: ${{ fromJSON(needs.setup.outputs.seeds) }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Agent
+        # stopped here, before GitHub ends the whole job at 6 hours, so that the upload below still runs
+        timeout-minutes: 340
+        run: |
+          # The experiment name marks the runs with hindsight goals (<agent>_her); the plot script reads it.
+          # The runs without keep the agent's own name.
+          HER_ARGS=""
+          if [ "${{ matrix.replay }}" = "her" ]; then
+            HER_ARGS="--her --exp-name ${{ matrix.agent }}_her"
+          fi
+          python src/${{ matrix.agent }}.py \
+            --env-id "${{ needs.setup.outputs.env_id }}" \
+            --seed ${{ matrix.seed }} \
+            --fixed-layout \
+            $HER_ARGS
+
+      - name: Upload Run Results
+        if: always()  # also after a run that was stopped by the time limit: its episodes.csv and metrics.csv are complete up to that step
+        uses: actions/upload-artifact@v4
+        with:
+          name: result_her_${{ matrix.replay }}_${{ matrix.agent }}_seed${{ matrix.seed }}
+          path: results/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  plot:
+    name: Generate Plots & Push to Repo
+    needs: [setup, train]
+    if: ${{ !cancelled() && needs.setup.result == 'success' }}  # plot what there is, even if some runs failed or were stopped
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # Needed to push commits back to the repo
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Download all results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: result_her_*
+          path: results/
+          merge-multiple: true
+
+      - name: Upload All Combined Results Zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: all_combined_results_her_${{ github.event.inputs.environment || 'DoorKey' }}_${{ github.event.inputs.size || '20' }}
+          path: results/
+          retention-days: 14
+
+      - name: Generate Hindsight-Experience-Replay Plots
+        run: |
+          # Goal rate and return with and without hindsight goals per agent, what the relabelling did to the batches,
+          # the learned penalty in both, and the numbers behind them (her_summary.csv)
+          SIZE="${{ github.event.inputs.size || '20' }}"
+          python src/plot_her.py \
+            --env-id "${{ needs.setup.outputs.env_id }}" \
+            --plots-dir "plots/plots_her_${{ github.event.inputs.environment || 'DoorKey' }}_${SIZE}x${SIZE}_$(date +'%Y%m%d_%H%M%S')"
+
+      - name: Commit and Push Plots
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+
+          git add plots/
+          git commit -m "Auto-generated hindsight-experience-replay plots" || echo "No changes to commit"
+          git pull --rebase origin main
+          git push origin main

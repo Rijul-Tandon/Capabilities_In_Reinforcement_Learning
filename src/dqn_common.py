@@ -18,6 +18,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from minigrid.core.constants import COLOR_TO_IDX, OBJECT_TO_IDX
 from minigrid.envs.babyai.core.roomgrid_level import RoomGridLevel
 from minigrid.envs.babyai.unlock import UnlockPickup
 from minigrid.wrappers import FullyObsWrapper, ImgObsWrapper
@@ -30,6 +31,10 @@ from tqdm import tqdm
 # ============================================================================
 # Every hyperparameter of the DQN agents is decided in this section and nowhere else: the constants are the same in
 # every run, and parse_args sets the three settings that depend on the grid size.
+
+# Reward of the environment (MarkovianStepPenaltyWrapper)
+GOAL_REWARD = 1.0                   # the step that reaches the goal
+STEP_REWARD = -0.01                 # every other step
 
 # Q-learning
 # Adam step size.  0.00171 killed the network on DoorKey 8x8 and 10x10: all 256 ReLU units of the first layer went
@@ -90,6 +95,14 @@ PENALTY_START_FRACTION = 0.25
 PENALTY_END_FRACTION = 0.75
 PENALTY_TURN_STEPS = 5000           # 500 gradient steps per turn (TRAIN_FREQUENCY 10)
 
+# Hindsight experience replay (--her; Andrychowicz et al. 2017).  An episode that never reaches the goal still shows
+# how to reach every cell the agent did walk to.  Each transition is stored once, as it happened.  When a batch is
+# drawn, this share of its transitions is given another goal: the cell the agent stood in at a random later step of
+# the same episode (the paper's "future" rule, with 4 hindsight goals for every real one: 4 / 5).  The goal is a cell
+# of the observation image, so the goal is redrawn in that cell in s and s', and the reward is the one of an
+# environment whose goal lies there (ReplayBuffer.sample).  The agent always acts on the real goal.
+HER_SHARE = 0.8
+
 LOG_INTERVAL = 1000                 # steps between two rows of metrics.csv
 # Learned penalty: a picture of the state and the scores and penalties of all its actions are saved for at most this
 # many steps of ONE episode of the actor, the first episode that starts in the second half of training
@@ -119,10 +132,9 @@ def parse_args(default_exp_name):
     parser.add_argument("--max-steps", type=int, default=-1)     # step limit of an episode; -1 keeps MiniGrid's own limit
     # task: only the actions the task needs; full: all 7; doorkey: DoorKey's 5 actions in any environment (transfer learning)
     parser.add_argument("--action-set", choices=["task", "full", "doorkey"], default="task")
-    # Curriculum learning: the goal is moved towards the agent's start, to the cell at this share of the shortest
-    # path from the start to the goal's own cell (GoalDistanceWrapper): 0.25 = a quarter of the way.  A curriculum is
-    # a chain of runs with a growing share, each started from the one before with --load-model.  1.0 = the goal where it is.
-    parser.add_argument("--goal-distance-fraction", type=float, default=1.0)
+
+    # Hindsight experience replay (HER_SHARE above): part of every replay batch is given a goal the agent did reach
+    parser.add_argument("--her", action="store_true")
 
     args = parser.parse_args()
 
@@ -258,73 +270,14 @@ class MiniGridActionSubsetWrapper(gym.ActionWrapper):
 
 
 class MarkovianStepPenaltyWrapper(gym.RewardWrapper):
-    """Reward +1 for reaching the goal and -0.01 for every other step."""
+    """Reward GOAL_REWARD (+1) for reaching the goal and STEP_REWARD (-0.01) for every other step."""
 
     def reward(self, reward):
         # MiniGrid's own goal reward shrinks with the number of steps taken (so it is positive only at the goal);
         # the reward returned here depends only on (s, a, s').
         if reward > 0:
-            return 1.0
-        return -0.01
-
-
-class GoalDistanceWrapper(gym.Wrapper):
-    """Moves the goal of Empty / DoorKey towards the agent's start, to a cell on the shortest path between the two."""
-
-    def __init__(self, env, distance_fraction):
-        super().__init__(env)
-        self.distance_fraction = distance_fraction      # share of the path from the start at which the goal is put
-        self.has_reported = False                       # True once the new goal cell has been printed
-
-    def reset(self, **kwargs):
-        _, info = self.env.reset(**kwargs)
-        grid_env = self.env.unwrapped
-        grid = grid_env.grid
-        start_cell = (int(grid_env.agent_pos[0]), int(grid_env.agent_pos[1]))
-        goal_cell = None                                # the goal's own cell: (width - 2, height - 2) in Empty and DoorKey
-        for x in range(grid_env.width):
-            for y in range(grid_env.height):
-                cell_object = grid.get(x, y)
-                if cell_object is not None and cell_object.type == "goal":
-                    goal_cell = (x, y)
-        if goal_cell is None:
-            raise ValueError("--goal-distance-fraction needs an environment with a goal cell (Empty or DoorKey)")
-
-        # Breadth-first search from the start over every cell that is not a wall.  The door and the key's cell count
-        # as free, because the agent gets through them.  previous_cell[cell] = the cell from which it was first
-        # reached, so following it back from the goal gives a shortest path.
-        previous_cell = {start_cell: None}
-        cells_to_visit = deque([start_cell])
-        while cells_to_visit:
-            x, y = cells_to_visit.popleft()
-            for neighbour in [(x + 1, y), (x, y + 1), (x - 1, y), (x, y - 1)]:
-                neighbour_object = grid.get(neighbour[0], neighbour[1])
-                is_wall = neighbour_object is not None and neighbour_object.type == "wall"
-                if neighbour not in previous_cell and not is_wall:
-                    previous_cell[neighbour] = (x, y)
-                    cells_to_visit.append(neighbour)
-        path = [goal_cell]                              # built from the goal back to the start, then turned round
-        while path[-1] != start_cell:
-            path.append(previous_cell[path[-1]])
-        path.reverse()
-        full_distance = len(path) - 1                   # cells between the start and the goal's own cell
-
-        # The new goal cell: at the wanted share of the path, at least one cell from the start, and further along the
-        # path while the cell holds the key or the door (path[full_distance] is the goal's own cell, where this ends)
-        new_distance = max(1, int(round(self.distance_fraction * full_distance)))
-        while path[new_distance] != goal_cell and grid.get(path[new_distance][0], path[new_distance][1]) is not None:
-            new_distance += 1
-        new_goal_cell = path[new_distance]
-        if new_goal_cell != goal_cell:
-            goal = grid.get(goal_cell[0], goal_cell[1])
-            grid.set(goal_cell[0], goal_cell[1], None)
-            grid_env.put_obj(goal, new_goal_cell[0], new_goal_cell[1])
-        if not self.has_reported:
-            print(f"[goal distance] goal moved from {goal_cell} to {new_goal_cell}: {new_distance} of the {full_distance} cells "
-                  f"between the agent's start {start_cell} and the goal")
-            self.has_reported = True
-        # the observation returned by the reset above was made before the goal was moved
-        return grid_env.gen_obs(), info
+            return GOAL_REWARD
+        return STEP_REWARD
 
 
 class FlatImageAndDirectionWrapper(gym.ObservationWrapper):
@@ -347,16 +300,13 @@ class FlatImageAndDirectionWrapper(gym.ObservationWrapper):
         return np.concatenate([image.flatten(), direction_one_hot])
 
 
-def make_env(env_id, seed, action_set, max_steps=-1, goal_distance_fraction=1.0):
-    """The MiniGrid environment with all wrappers.  max_steps <= 0 keeps MiniGrid's own episode step limit;
-    goal_distance_fraction < 1 moves the goal that share of the way from the agent's start (--goal-distance-fraction)."""
+def make_env(env_id, seed, action_set, max_steps=-1):
+    """The MiniGrid environment with all wrappers.  max_steps <= 0 keeps MiniGrid's own episode step limit."""
     register_env(env_id)
     if max_steps is not None and max_steps > 0:
         env = gym.make(env_id, max_steps=max_steps)
     else:
         env = gym.make(env_id)
-    if goal_distance_fraction < 1.0:
-        env = GoalDistanceWrapper(env, goal_distance_fraction)      # curriculum learning: the goal nearer to the start
     env = MarkovianStepPenaltyWrapper(env)
     action_map = minigrid_action_map(env_id, action_set)
     if action_map is not None:
@@ -522,11 +472,16 @@ def penalties_of_all_actions(penalty_net, observations, next_observations_of_act
 # REPLAY BUFFER
 # ============================================================================
 
+# A grid cell as the three numbers it has in the observation (FlatImageAndDirectionWrapper: object type / 10, colour / 5, state / 3)
+EMPTY_CELL = np.array([OBJECT_TO_IDX["empty"] / 10.0, 0.0, 0.0], dtype=np.float32)
+GOAL_CELL = np.array([OBJECT_TO_IDX["goal"] / 10.0, COLOR_TO_IDX["green"] / 5.0, 0.0], dtype=np.float32)
+
+
 class ReplayBuffer:
     """Circular buffer of transitions (s, a, r, s', terminated), sampled uniformly at random.  r is the reward the agent
-    learns from (with its penalty, if any)."""
+    learns from (with its penalty, if any).  sample() can give part of a batch a hindsight goal (--her)."""
 
-    def __init__(self, capacity, observation_shape, device):
+    def __init__(self, capacity, observation_shape, device, grid_width, grid_height):
         self.capacity = capacity
         self.device = device
         self.position = 0       # where the next transition is written
@@ -536,30 +491,119 @@ class ReplayBuffer:
         self.rewards = np.zeros(capacity, dtype=np.float32)
         self.next_observations = np.zeros((capacity, *observation_shape), dtype=np.float32)
         self.terminated = np.zeros(capacity, dtype=np.float32)
+        # ---- only read for hindsight goals ----
+        self.grid_width = grid_width
+        self.grid_height = grid_height
+        self.next_agent_cells = np.zeros((capacity, 2), dtype=np.int64)     # (x, y) of the agent in s'
+        # Transitions are numbered 0, 1, 2, ... in the order they are added; number n lies in slot n % capacity
+        self.transitions_added = 0
+        self.transition_numbers = np.zeros(capacity, dtype=np.int64)        # the number of the transition in each slot
+        # the number of the LAST transition of the episode the slot's transition belongs to; -1 while that episode is still running
+        self.episode_last_numbers = np.full(capacity, -1, dtype=np.int64)
+        self.episode_first_number = 0                                       # number of the first transition of the running episode
+        self.last_hindsight_share = 0.0     # share of the last batch that was given a hindsight goal
+        self.last_hindsight_reached = 0.0   # share of the last batch that reached its hindsight goal (reward GOAL_REWARD)
 
-    def add(self, observation, action, reward, next_observation, terminated):
+    def add(self, observation, action, reward, next_observation, terminated, next_agent_cell):
         self.observations[self.position] = observation
         self.actions[self.position] = action
         self.rewards[self.position] = reward
         self.next_observations[self.position] = next_observation
         self.terminated[self.position] = terminated
+        self.next_agent_cells[self.position] = next_agent_cell
+        self.transition_numbers[self.position] = self.transitions_added
+        self.episode_last_numbers[self.position] = -1
+        self.transitions_added += 1
         self.position = (self.position + 1) % self.capacity      # wrap around: the oldest transition is overwritten
         self.size = min(self.size + 1, self.capacity)
+
+    def end_episode(self):
+        """Called after the last transition of an episode was added: its transitions now know where their episode ends."""
+        last_number = self.transitions_added - 1
+        # an episode longer than the buffer: only its newest `capacity` transitions are still stored
+        first_number = max(self.episode_first_number, self.transitions_added - self.capacity)
+        numbers_of_episode = np.arange(first_number, last_number + 1)
+        self.episode_last_numbers[numbers_of_episode % self.capacity] = last_number
+        self.episode_first_number = self.transitions_added      # the next transition starts a new episode
 
     def clear(self):
         """Forgets every stored transition."""
         self.position = 0
         self.size = 0
+        self.transitions_added = 0
+        self.episode_first_number = 0       # what follows of the running episode is numbered from 0 again
 
-    def sample(self, batch_size):
-        """A random batch as tensors, each with batch_size as first dimension."""
+    def sample(self, batch_size, with_hindsight_goals):
+        """A random batch as tensors, each with batch_size as first dimension.  with_hindsight_goals: HER_SHARE of the
+        batch is given the cell the agent reached at a later step of the same episode as its goal."""
         buffer_indices = np.random.randint(0, self.size, size=batch_size)
+        # indexing with an array of indices copies the rows, so the changes below never reach the buffer
+        observations = self.observations[buffer_indices]
+        actions = self.actions[buffer_indices]
+        rewards = self.rewards[buffer_indices]
+        next_observations = self.next_observations[buffer_indices]
+        terminated = self.terminated[buffer_indices]
+
+        if with_hindsight_goals:
+            batch_rows = np.arange(batch_size)
+            # ---- the hindsight goal of every transition: the agent's cell after a later step of the same episode ----
+            # The later step is any transition from this one itself to the last of its episode, each equally likely.
+            # All of them are still in the buffer, because they were added after this one.
+            transition_numbers = self.transition_numbers[buffer_indices]                    # (batch,)
+            episode_last_numbers = self.episode_last_numbers[buffer_indices]                # (batch,)
+            # the episode is still running: the newest transition is its last one so far
+            episode_last_numbers[episode_last_numbers < 0] = self.transitions_added - 1
+            later_numbers = np.random.randint(transition_numbers, episode_last_numbers + 1)     # (batch,), upper end excluded
+            goal_cells = self.next_agent_cells[later_numbers % self.capacity]               # (batch, 2)
+            goal_x = goal_cells[:, 0]
+            goal_y = goal_cells[:, 1]
+
+            # ---- the grid images of s and s': the first width * height * 3 values of the observation ----
+            image_size = self.grid_width * self.grid_height * 3
+            images = observations[:, :image_size].reshape(batch_size, self.grid_width, self.grid_height, 3).copy()
+            next_images = next_observations[:, :image_size].reshape(batch_size, self.grid_width, self.grid_height, 3).copy()
+            object_types = np.rint(images[:, :, :, 0] * 10.0).astype(np.int64)             # (batch, width, height): object type of every cell of s
+            next_object_types = np.rint(next_images[:, :, :, 0] * 10.0).astype(np.int64)
+            type_at_goal = object_types[batch_rows, goal_x, goal_y]                         # (batch,): what s shows in the goal cell
+            next_type_at_goal = next_object_types[batch_rows, goal_x, goal_y]               # (batch,): what s' shows there
+
+            # ---- which transitions get the hindsight goal ----
+            # s' shows the agent in the goal cell: this step reached the goal
+            reached_goal = next_type_at_goal == OBJECT_TO_IDX["agent"]
+            # The goal can only be drawn into a cell that is empty in s, and that is empty or holds the agent in s'.
+            # That leaves out the cell of the key or the door (drawing the goal there would erase them), the cell the
+            # agent already stands in (it cannot reach a goal it is on), and the real goal's own cell (the transition
+            # that reached the real goal keeps it).  Those transitions keep the real goal.
+            goal_can_be_drawn = (type_at_goal == OBJECT_TO_IDX["empty"]) & ((next_type_at_goal == OBJECT_TO_IDX["empty"]) | reached_goal)
+            gets_hindsight_goal = (np.random.random(batch_size) < HER_SHARE) & goal_can_be_drawn    # (batch,)
+            reached_goal = reached_goal & gets_hindsight_goal
+
+            # ---- redraw the goal in s and s' ----
+            # the real goal's cell becomes an empty cell: (batch, width, height) masks, True only in rows that get a hindsight goal
+            images[(object_types == OBJECT_TO_IDX["goal"]) & gets_hindsight_goal[:, None, None]] = EMPTY_CELL
+            next_images[(next_object_types == OBJECT_TO_IDX["goal"]) & gets_hindsight_goal[:, None, None]] = EMPTY_CELL
+            images[batch_rows[gets_hindsight_goal], goal_x[gets_hindsight_goal], goal_y[gets_hindsight_goal]] = GOAL_CELL
+            # in s' the goal is drawn only where the agent has not reached it: an agent on the goal hides it, as in MiniGrid
+            still_ahead = gets_hindsight_goal & ~reached_goal
+            next_images[batch_rows[still_ahead], goal_x[still_ahead], goal_y[still_ahead]] = GOAL_CELL
+            observations[:, :image_size] = images.reshape(batch_size, image_size)
+            next_observations[:, :image_size] = next_images.reshape(batch_size, image_size)
+
+            # ---- the reward and the end of the episode for the hindsight goal ----
+            # A transition with a hindsight goal did not reach the real goal, so its stored reward is STEP_REWARD (+ its
+            # penalty, if any).  Where it reaches the hindsight goal the step reward is exchanged for the goal reward,
+            # and the episode ends there, as it does at the real goal.
+            rewards[reached_goal] += GOAL_REWARD - STEP_REWARD
+            terminated[reached_goal] = 1.0
+            self.last_hindsight_share = float(gets_hindsight_goal.mean())
+            self.last_hindsight_reached = float(reached_goal.mean())
+
         return (
-            torch.tensor(self.observations[buffer_indices], device=self.device),
-            torch.tensor(self.actions[buffer_indices], device=self.device),
-            torch.tensor(self.rewards[buffer_indices], device=self.device),
-            torch.tensor(self.next_observations[buffer_indices], device=self.device),
-            torch.tensor(self.terminated[buffer_indices], device=self.device),
+            torch.tensor(observations, device=self.device),
+            torch.tensor(actions, device=self.device),
+            torch.tensor(rewards, device=self.device),
+            torch.tensor(next_observations, device=self.device),
+            torch.tensor(terminated, device=self.device),
         )
 
 
@@ -615,6 +659,7 @@ def train(args, double_dqn, penalty_type):
         learning_starts=LEARNING_STARTS, train_frequency=TRAIN_FREQUENCY, target_network_frequency=TARGET_NETWORK_FREQUENCY,
         start_epsilon=START_EPSILON, exploration_power=EXPLORATION_POWER, penalty=PENALTY,
         penalty_start_fraction=PENALTY_START_FRACTION, penalty_end_fraction=PENALTY_END_FRACTION, penalty_turn_steps=PENALTY_TURN_STEPS,
+        goal_reward=GOAL_REWARD, step_reward=STEP_REWARD, her_share=HER_SHARE,
         double_dqn=double_dqn, penalty_type=penalty_type,
     )
     with open(run_dir / "config.json", "w", encoding="utf-8") as config_file:
@@ -635,16 +680,23 @@ def train(args, double_dqn, penalty_type):
         "global_step", "epsilon", "td_loss", "q_value", "max_q", "stuck_rate", "mean_penalty",
         # learned penalty only
         "penalty_stuck", "penalty_move", "penalty_greedy", "penalty_loss", "critic_td_loss", "critic_q_value", "critic_goal_rate",
+        # --her only: the share of the last batch that was given a hindsight goal, and the share that reached it
+        "hindsight_share", "hindsight_reached",
     ])
     episode_writer.writeheader()
     metric_writer.writeheader()
 
     # ---- environment ----
-    env = make_env(args.env_id, args.seed, args.action_set, args.max_steps, args.goal_distance_fraction)
+    env = make_env(args.env_id, args.seed, args.action_set, args.max_steps)
     observation, _ = env.reset(seed=args.seed)
     observation_shape = env.observation_space.shape
     observation_dim = int(np.prod(observation_shape))
     num_actions = env.action_space.n
+    grid_width = env.unwrapped.width
+    grid_height = env.unwrapped.height
+    if args.her and "Empty" not in args.env_id and "DoorKey" not in args.env_id:
+        # a hindsight goal is a goal cell drawn somewhere else, and only these two tasks are "walk to the goal cell"
+        raise ValueError("--her needs an environment whose task is to reach a goal cell (Empty or DoorKey)")
     print(f"[{args.exp_name}] env={args.env_id}")
     print(f"[{args.exp_name}] State Space Size: {observation_dim} features")
     print(f"[{args.exp_name}] Action Space Size: {num_actions} actions {action_names(args.env_id, args.action_set, num_actions)}")
@@ -666,21 +718,21 @@ def train(args, double_dqn, penalty_type):
         start_epsilon = 0.3
     target_net.load_state_dict(q_net.state_dict())
     optimizer = torch.optim.Adam(q_net.parameters(), lr=LEARNING_RATE)
-    replay_buffer = ReplayBuffer(BUFFER_SIZE, observation_shape, device)
+    replay_buffer = ReplayBuffer(BUFFER_SIZE, observation_shape, device, grid_width, grid_height)
 
     # ---- learned penalty: the critic (a second, baseline agent), the penalty network and the transition table ----
     learned_penalty = penalty_type == "learned"
     if learned_penalty:
         # The critic is a baseline agent of its own: its own environment, Q-network (own random weights) and replay
         # buffer.  Nothing of the actor reaches it, so a wrong penalty cannot damage it.
-        critic_env = make_env(args.env_id, args.seed, args.action_set, args.max_steps, args.goal_distance_fraction)
+        critic_env = make_env(args.env_id, args.seed, args.action_set, args.max_steps)
         critic_env.action_space.seed(args.seed + 1)     # another seed than the actor's, or its random actions would repeat the actor's one for one
         critic_observation, _ = critic_env.reset(seed=args.seed)        # the same first map as the actor's
         critic_net = QNetwork(observation_dim, num_actions, HIDDEN_SIZE).to(device)
         critic_target_net = QNetwork(observation_dim, num_actions, HIDDEN_SIZE).to(device)
         critic_target_net.load_state_dict(critic_net.state_dict())
         critic_optimizer = torch.optim.Adam(critic_net.parameters(), lr=LEARNING_RATE)
-        critic_buffer = ReplayBuffer(BUFFER_SIZE, observation_shape, device)       # the critic's own transitions, original reward
+        critic_buffer = ReplayBuffer(BUFFER_SIZE, observation_shape, device, grid_width, grid_height)      # the critic's own transitions, original reward
         recent_critic_goals = deque(maxlen=100)     # 1 / 0 per episode of the critic: goal reached
         # penalty_net is trained in its turns; penalty_target_net holds the penalties the actor learns in its turn
         # (a snapshot of penalty_net taken when that turn starts; the two are equal throughout the actor's turn)
@@ -863,7 +915,7 @@ def train(args, double_dqn, penalty_type):
         # ordinary state, so the TD target must still bootstrap from it.
         # The reward the agent learns from is stored, r + penalty: the learned-penalty actor is the reward-shaped agent
         # with the penalty network's value in place of the fixed rule.
-        replay_buffer.add(observation, action, float(env_reward + penalty), next_observation, float(terminated))
+        replay_buffer.add(observation, action, float(env_reward + penalty), next_observation, float(terminated), env.unwrapped.agent_pos)
         episode_return += float(env_reward)                     # the original environment reward, never the shaped one
         shaped_episode_return += float(env_reward + penalty)
         episode_length += 1
@@ -871,6 +923,7 @@ def train(args, double_dqn, penalty_type):
 
         # ---- end of episode ----
         if terminated or truncated:
+            replay_buffer.end_episode()
             # The reward is positive only on the step that reaches the goal.  (The episode return cannot be used:
             # with -0.01 per step it is negative for a goal reached after more than 100 steps.)
             reached_goal = env_reward > 0
@@ -920,9 +973,11 @@ def train(args, double_dqn, penalty_type):
                     critic_action = int(torch.argmax(critic_net(critic_observation_tensor), dim=1).item())
             critic_next_observation, critic_reward, critic_terminated, critic_truncated, _ = critic_env.step(critic_action)
             transition_table.add(critic_observation, critic_action, critic_next_observation)
-            critic_buffer.add(critic_observation, critic_action, float(critic_reward), critic_next_observation, float(critic_terminated))
+            critic_buffer.add(critic_observation, critic_action, float(critic_reward), critic_next_observation, float(critic_terminated),
+                              critic_env.unwrapped.agent_pos)
             critic_observation = critic_next_observation
             if critic_terminated or critic_truncated:
+                critic_buffer.end_episode()
                 recent_critic_goals.append(float(critic_reward > 0))
                 if args.fixed_layout:
                     critic_observation, _ = critic_env.reset(seed=args.seed)
@@ -934,7 +989,7 @@ def train(args, double_dqn, penalty_type):
             if learned_penalty:
                 # ---- critic: a TD step on the ORIGINAL reward, on a batch of ITS OWN buffer, in every phase ----
                 (critic_batch_observations, critic_batch_actions, critic_batch_rewards, critic_batch_next_observations,
-                 critic_batch_terminated) = critic_buffer.sample(BATCH_SIZE)
+                 critic_batch_terminated) = critic_buffer.sample(BATCH_SIZE, args.her)
                 last_critic_td_loss, last_critic_mean_q, _ = td_update(
                     critic_net, critic_target_net, critic_optimizer, critic_batch_observations, critic_batch_actions,
                     critic_batch_rewards, critic_batch_next_observations, critic_batch_terminated, double_dqn)
@@ -942,9 +997,12 @@ def train(args, double_dqn, penalty_type):
             # The actor's buffer is emptied whenever its penalties change: no step until it holds one batch again.
             # (The buffer of the other agents is never emptied.)
             if not learned_penalty or replay_buffer.size >= BATCH_SIZE:
+                # Hindsight goals (--her) for every TD step, not for a step of the penalty network: that step looks the
+                # states of the batch up in the transition table, which holds them as they happened, with the real goal
+                penalty_network_step = learned_penalty and phase == "penalty"
                 # a batch of the evaluated agent's own transitions; batch_rewards holds the penalty, if any
                 (batch_observations, batch_actions, batch_rewards, batch_next_observations,
-                 batch_terminated) = replay_buffer.sample(BATCH_SIZE)
+                 batch_terminated) = replay_buffer.sample(BATCH_SIZE, args.her and not penalty_network_step)
 
                 if not learned_penalty or phase != "penalty":
                     # ---- baseline, reward-shaped agent, and the actor outside the penalty network's turns: a TD step ----
@@ -1004,6 +1062,9 @@ def train(args, double_dqn, penalty_type):
                 "stuck_rate": float(np.mean(recent_stuck)) if recent_stuck else 0.0,
                 "mean_penalty": float(np.mean(recent_penalty)) if recent_penalty else 0.0,
             }
+            if args.her:
+                metric_row["hindsight_share"] = replay_buffer.last_hindsight_share
+                metric_row["hindsight_reached"] = replay_buffer.last_hindsight_reached
             if learned_penalty:
                 # The mean penalty size (0 to 1; the penalty is PENALTY times it) the network gives the recent transitions
                 # that changed nothing, for the recent moving ones and for those made by a greedy choice; "" leaves the
