@@ -1,0 +1,5 @@
+env_id,arm,seeds,total_timesteps,final_quarter_goal_rate_mean,seeds_with_final_goal_rate_above_0.9,seeds_with_final_goal_rate_above_0,navigation_all_cells,navigation_start_room,navigation_behind_door,seeds_whose_greedy_agent_reaches_real_goal
+MiniGrid-DoorKey-6x6-v0,ddqn_baseline,10,50000,1.0,10,10,0.29999999999999993,0.36666666666666664,0.375,10
+MiniGrid-DoorKey-6x6-v0,ddqn_baseline_her,10,50000,0.9401463963963964,9,10,0.7,0.95,0.4875,9
+MiniGrid-DoorKey-6x6-v0,ddqn_baseline_her_second_square,10,50000,0.8769338010666392,8,10,0.69,0.9166666666666666,0.5,8
+MiniGrid-DoorKey-6x6-v0,ddqn_baseline_her_goal_input,10,50000,0.8643499119451024,8,9,0.51,0.6166666666666667,0.5,8

@@ -1,0 +1,59 @@
+seed 1; columns per action: penalty size (* = the action changes nothing, ? = never tried)
+step  position dir       left      right    forward     pickup     toggle   actor takes | critic would take
+   0  (1, 4)     3     1.000      1.000      0.000      1.000*     1.000*   forward     | forward
+   1  (1, 3)     3     1.000      1.000      0.000      1.000*     1.000*   forward     | forward
+   2  (1, 2)     3     1.000      1.000      0.002*     0.000      1.000*   pickup      | pickup
+   3  (1, 2)     3     1.000      1.000      0.000      1.000*     1.000*   forward     | forward
+   4  (1, 1)     3     1.000      0.000      1.000*     1.000*     1.000*   right       | right
+   5  (1, 1)     0     1.000      1.000      1.000*     1.000*     0.000    toggle      | toggle
+   6  (1, 1)     0     1.000      1.000      0.000      0.001*     1.000    forward     | forward
+   7  (2, 1)     0     1.000      1.000      0.000      1.000*     1.000*   forward     | forward
+   8  (3, 1)     0     1.000      1.000      0.000      1.000*     1.000*   forward     | forward
+   9  (4, 1)     0     1.000      1.000      1.000*     1.000*     1.000*   right       | right
+  10  (4, 1)     1     0.000      1.000      0.000      1.000*     1.000*   forward     | forward
+  11  (4, 2)     1     0.000      1.000      0.000      1.000*     1.000*   forward     | forward
+  12  (4, 3)     1     0.000      1.000      0.000      1.000*     1.000*   forward     | forward
+episode ended after 13 steps, reward 1.0
+
+seed 2; columns per action: penalty size (* = the action changes nothing, ? = never tried)
+step  position dir       left      right    forward     pickup     toggle   actor takes | critic would take
+   0  (2, 2)     0     1.000      0.000      1.000*     1.000*     1.000*   right       | right
+   1  (2, 2)     1     1.000      1.000      0.000      1.000*     1.000*   forward     | forward
+   2  (2, 3)     1     1.000      1.000      0.000      1.000*     1.000*   forward     | forward
+   3  (2, 4)     1     1.000      0.000      1.000*     1.000*     1.000*   right       | right
+   4  (2, 4)     2     1.000      1.000      1.000*     0.000      1.000*   pickup      | pickup
+   5  (2, 4)     2     1.000      0.000      1.000      1.000*     1.000*   right       | right
+   6  (2, 4)     3     1.000      1.000      0.000      0.000*     0.000*   forward     | forward
+   7  (2, 3)     3     1.000      1.000      0.000      1.000*     1.000*   forward     | forward
+   8  (2, 2)     3     1.000      0.000      1.000      0.003*     0.000*   right       | right
+   9  (2, 2)     0     1.000      1.000      1.000*     1.000*     0.000    toggle      | toggle
+  10  (2, 2)     0     1.000      1.000      0.000      1.000*     1.000    forward     | forward
+  11  (3, 2)     0     1.000      1.000      0.000      1.000*     1.000*   forward     | forward
+  12  (4, 2)     0     1.000      0.000      1.000*     1.000*     1.000*   right       | right
+  13  (4, 2)     1     1.000      1.000      0.000      1.000*     1.000*   forward     | forward
+  14  (4, 3)     1     1.000      1.000      0.000      1.000*     1.000*   forward     | forward
+episode ended after 15 steps, reward 1.0
+
+seed 3; columns per action: penalty size (* = the action changes nothing, ? = never tried)
+step  position dir       left      right    forward     pickup     toggle   actor takes | critic would take
+   0  (1, 3)     1     0.000      0.000      1.000      1.000*     1.000*   left        | right
+   1  (1, 3)     0     0.000      1.000      1.000      1.000*     1.000*   left        | left
+   2  (1, 3)     3     1.000      1.000      0.997*     0.000      1.000*   pickup      | pickup
+   3  (1, 3)     3     1.000      1.000      1.000      0.000*     0.000*   pickup      | forward
+   4  (1, 3)     3     1.000      1.000      1.000      0.000*     0.000*   pickup      | forward
+   5  (1, 3)     3     1.000      1.000      1.000      0.000*     0.000*   pickup      | forward
+   6  (1, 3)     3     1.000      1.000      1.000      0.000*     0.000*   pickup      | forward
+   7  (1, 3)     3     1.000      1.000      1.000      0.000*     0.000*   pickup      | forward
+   8  (1, 3)     3     1.000      1.000      1.000      0.000*     0.000*   pickup      | forward
+   9  (1, 3)     3     1.000      1.000      1.000      0.000*     0.000*   pickup      | forward
+  10  (1, 3)     3     1.000      1.000      1.000      0.000*     0.000*   pickup      | forward
+  11  (1, 3)     3     1.000      1.000      1.000      0.000*     0.000*   pickup      | forward
+  12  (1, 3)     3     1.000      1.000      1.000      0.000*     0.000*   pickup      | forward
+  13  (1, 3)     3     1.000      1.000      1.000      0.000*     0.000*   pickup      | forward
+  14  (1, 3)     3     1.000      1.000      1.000      0.000*     0.000*   pickup      | forward
+  15  (1, 3)     3     1.000      1.000      1.000      0.000*     0.000*   pickup      | forward
+  16  (1, 3)     3     1.000      1.000      1.000      0.000*     0.000*   pickup      | forward
+  17  (1, 3)     3     1.000      1.000      1.000      0.000*     0.000*   pickup      | forward
+  18  (1, 3)     3     1.000      1.000      1.000      0.000*     0.000*   pickup      | forward
+  19  (1, 3)     3     1.000      1.000      1.000      0.000*     0.000*   pickup      | forward
+

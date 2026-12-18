@@ -1,0 +1,5 @@
+setting,train_frequency,seeds,total_timesteps,gradient_updates_in_the_run,final_quarter_goal_rate,seeds_with_final_goal_rate_above_0.9,final_quarter_steps_per_episode,seeds_solved,median_step_when_solved,median_updates_when_solved,step_when_solved_per_seed,minutes_per_run
+ddqn_baseline,10,5,200000,19800,0.999942545245619,5,13.235166439776759,5,23548.0,2154.0,20117 30128 23548 29261 20140,9.879999999999999
+ddqn_baseline_train_frequency_128,128,5,200000,1547,0.5939017918391023,3,155.10510067353388,3,80874.0,616.0,45585 - 86616 80874 -,3.486666666666667
+ddqn_reward_shaping,10,5,200000,19800,1.0,5,13.192971392357554,5,33846.0,3184.0,21811 49060 33846 43366 29922,9.803333333333331
+ddqn_reward_shaping_train_frequency_128,128,5,200000,1547,0.0,0,360.0,0,,,- - - - -,3.34
