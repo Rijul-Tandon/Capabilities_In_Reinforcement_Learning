@@ -1,7 +1,7 @@
-"""What the penalty network learned: the penalty size over training (0 to 1; the penalty is -1 times it) for the transitions that
-changed nothing, for the moving ones and for those the agent chose greedily, its loss, the stuck rate and episode
-length of all agents, and penalty maps: the trained network's penalty size for every action the agent tried in every
-state, drawn on the grid (one panel per facing direction, one figure per task stage)."""
+"""What the penalty network learned: the penalty size over training (0 to 1; the penalty is -1 times it) for the
+transitions that changed nothing, for the moving ones and for those the agent chose greedily, its loss, the stuck
+rate and episode length of all agents, and penalty maps: the trained network's penalty size for every action in
+the states the actor still visits at the end of training, drawn on the grid (one panel per facing direction, one figure per task stage)."""
 
 import argparse
 import csv
@@ -23,6 +23,10 @@ AGENTS = [
     ("ddqn_reward_shaping", "RS-DDQN (manual penalty)", "#ff7f0e"),
     ("ddqn_learned_penalty", "LP-DDQN (learned penalty)", "#2ca02c"),
 ]
+# Penalty maps: a state is drawn only if the actor stood in it at least this often per episode in the last quarter of
+# training (0.1 = in one of every 10 episodes).  The states on the actor's path are visited about once per episode;
+# a state it only reaches by one of its few random actions (epsilon 0.01) far less often, and is left out.
+MIN_VISITS_PER_EPISODE = 0.1
 DIRECTION_OFFSETS = {0: (1, 0), 1: (0, 1), 2: (-1, 0), 3: (0, -1)}      # (dx, dy) of one step forward; y grows downwards
 DIRECTION_NAMES = ["East", "South", "West", "North"]                    # MiniGrid directions 0..3
 
@@ -143,8 +147,8 @@ def plot_training_curves(env_id, runs_by_agent, learned_runs, learned_label, plo
     bin_edges = np.linspace(0, last_step + 1, num_bins + 1)     # + 1 so that the last logged step falls inside the last bin
 
     if learned_runs:
-        # The penalty size (0 to 1; the penalty of a transition is -1 times it), averaged over the agent's
-        # recent transitions that changed nothing, its recent moving ones and those made by a greedy choice
+        # The penalty size (0 to 1: the sigmoid of the score; the penalty of a transition is -1 times it), averaged
+        # over the agent's recent transitions that changed nothing, its recent moving ones and those made by a greedy choice
         fig, ax = plt.subplots(figsize=(7, 4))
         plot_curve_over_seeds(ax, learned_runs, "metrics", "penalty_stuck", bin_edges, "#d62728", "transitions that changed nothing")
         plot_curve_over_seeds(ax, learned_runs, "metrics", "penalty_move", bin_edges, "#2ca02c", "moving transitions")
@@ -185,19 +189,19 @@ def plot_training_curves(env_id, runs_by_agent, learned_runs, learned_label, plo
 
 
 # ============================================================================
-# PENALTY MAPS: the trained network on every transition the agent made, drawn on the grid
+# PENALTY MAPS: the trained network on the states the actor still visits, drawn on the grid
 # ============================================================================
 
 def decode_state(observation, width, height):
-    """(x, y, direction, key picked, door opened) of a state, read off its observation vector (dqn_common.FlatImageAndDirectionWrapper)."""
+    """(x, y, direction, a key lies on the ground, a door is open) of a state, read off its observation vector (dqn_common.FlatImageAndDirectionWrapper)."""
     grid = observation[:width * height * 3].reshape(width, height, 3)     # cell (x, y) holds [object type / 10, colour / 5, state / 3]
     agent_cells = np.argwhere(np.isclose(grid[:, :, 0], 1.0))               # object type 10 = the agent
     x, y = (int(agent_cells[0][0]), int(agent_cells[0][1])) if len(agent_cells) else (-1, -1)
     direction = int(np.argmax(observation[width * height * 3:]))           # the one-hot direction at the end of the vector
-    key_on_ground = np.isclose(grid[:, :, 0], 0.5).any()                   # object type 5 = key; gone from the grid once it is carried
+    key_on_ground = bool(np.isclose(grid[:, :, 0], 0.5).any())             # object type 5 = key; gone from the grid once it is carried
     door_cells = np.isclose(grid[:, :, 0], 0.4)                            # object type 4 = door
     door_open = bool((door_cells & np.isclose(grid[:, :, 2], 0.0)).any())  # door state 0 = open
-    return x, y, direction, not key_on_ground, door_open
+    return x, y, direction, key_on_ground, door_open
 
 
 def read_grid_layout(env_id, seed, action_set):
@@ -224,9 +228,10 @@ def read_grid_layout(env_id, seed, action_set):
     return (width, height), walls, marks
 
 
-def rate_transitions(run_dir, num_actions, width, height, device):
+def rate_transitions(run_dir, num_actions, width, height, marks, device):
     """The trained network on every (state, action) pair of the run's transition table:
-    {(x, y, direction, key picked, door opened, action): (penalty size in [0, 1], the action left the state unchanged)}."""
+    {(x, y, direction, task stage, action): (penalty size in [0, 1], the action left the state unchanged)}.
+    marks: the grid's {(x, y): "S" / "G" / "K" / "D"} (read_grid_layout)."""
     table = TransitionTable.load(run_dir / "transition_table.npz", num_actions)
     observation_dim = next(iter(table.next_observation_of.values())).shape[0]
     penalty_net = TransitionPenaltyNetwork(observation_dim, num_actions, HIDDEN_SIZE).to(device)
@@ -234,21 +239,33 @@ def rate_transitions(run_dir, num_actions, width, height, device):
     penalty_net.eval()
     ratings = {}
     with torch.no_grad():
-        # one state at a time: the penalty of an action depends on the scores of all actions tried in its state
+        # one state at a time: the table gives s'_a of the actions tried in that state
         states_done = set()
         for observation_bytes, _ in table.next_observation_of:
             if observation_bytes in states_done:
                 continue
             states_done.add(observation_bytes)
             observation = np.frombuffer(observation_bytes, dtype=np.float32)
-            x, y, direction, has_key, door_open = decode_state(observation, width, height)
+            x, y, direction, key_on_ground, door_open = decode_state(observation, width, height)
+            # The agent hides the cell it stands on, so in a doorway the observation shows no door: that door is open
+            if marks.get((x, y)) == "D":
+                door_open = True
+            # The task stage of the state, numbered as the trainer counts its visits (state_action_counts):
+            # 0 = start, 1 = key picked up, 2 = door opened.  A grid without a key stays in stage 0 until a door opens.
+            grid_has_key = "K" in marks.values()
+            if door_open:
+                stage = 2
+            elif grid_has_key and not key_on_ground:
+                stage = 1
+            else:
+                stage = 0
             next_observations_of_actions, known = table.next_observations(observation[None, :])     # (1, num_actions, observation_dim), (1, num_actions)
             penalties = penalties_of_all_actions(penalty_net, torch.tensor(observation[None, :], device=device),
                                                  torch.tensor(next_observations_of_actions, device=device), torch.tensor(known, device=device))   # (1, num_actions)
             for action in np.flatnonzero(known[0]):
                 rating = float(penalties[0, action].item() / PENALTY)                               # penalty size, 0 to 1
                 unchanged = bool(np.array_equal(observation, next_observations_of_actions[0, action]))
-                ratings[(x, y, direction, has_key, door_open, int(action))] = (rating, unchanged)
+                ratings[(x, y, direction, stage, int(action))] = (rating, unchanged)
     return ratings
 
 
@@ -283,10 +300,9 @@ MARK_SHAPES = {
 }
 
 
-def plot_penalty_map(env_id, run_title, file_tag, ratings, agent_action_names, walls, marks, has_key, door_open, plots_dir, subtitle):
-    """One figure for one task stage (has_key, door_open): a panel per facing direction of the agent, and in every cell
-    one mark per action the agent took from that state, coloured by the penalty size (the penalty is -1 times it).
-    Nothing is averaged."""
+def plot_penalty_map(env_id, run_title, file_tag, ratings, agent_action_names, walls, marks, stage, plots_dir, subtitle):
+    """One figure for one task stage: a panel per facing direction of the agent, and in every cell one mark per action
+    of that state in `ratings`, coloured by its penalty size (the penalty is -1 times it)."""
     width, height = walls.shape
     colour_map = plt.get_cmap("Reds")
     panel_size = max(4.5, 0.62 * width)         # inches; grows with the grid so that the marks stay readable
@@ -301,9 +317,9 @@ def plot_penalty_map(env_id, run_title, file_tag, ratings, agent_action_names, w
                 if walls[x, y]:
                     continue
                 for action, action_name in enumerate(agent_action_names):
-                    if (x, y, direction, has_key, door_open, action) not in ratings:
-                        continue                # the agent never took this action in this state
-                    rating, unchanged = ratings[(x, y, direction, has_key, door_open, action)]
+                    if (x, y, direction, stage, action) not in ratings:
+                        continue                # the actor does not visit this state, or the action was never tried in it
+                    rating, unchanged = ratings[(x, y, direction, stage, action)]
                     mark = action_name
                     if action_name == "forward" and unchanged:
                         mark = "forward blocked"        # "forward" that did not leave the cell: the way was blocked
@@ -314,13 +330,13 @@ def plot_penalty_map(env_id, run_title, file_tag, ratings, agent_action_names, w
                     # fill: the penalty size (white = no penalty, dark red = the full penalty of -1)
                     ax.add_patch(plt.Polygon(corners, facecolor=colour_map(rating), edgecolor="#777777", linewidth=0.6, zorder=3))
 
-    fig.subplots_adjust(left=0.02, right=0.90, bottom=0.06, top=0.90, wspace=0.04, hspace=0.10)      # bottom: room for the two legend lines
+    fig.subplots_adjust(left=0.02, right=0.90, bottom=0.06, top=0.86, wspace=0.04, hspace=0.10)      # top: room for the four title lines; bottom: for the two legend lines
     colour_bar = fig.colorbar(plt.cm.ScalarMappable(cmap=colour_map, norm=plt.Normalize(0, 1)), cax=fig.add_axes([0.92, 0.25, 0.018, 0.45]))
-    colour_bar.set_label("penalty size  (penalty in the reward = -1 x size; rescaled inside each state)", fontsize=9)
+    colour_bar.set_label("penalty size  (penalty in the reward = -1 x size; the sigmoid of the action's score)", fontsize=9)
     colour_bar.set_ticks([0, 0.5, 1])
     fig.suptitle(f"{env_id}\nlearned penalty of each action, {run_title}\n{subtitle}", fontsize=11, fontweight="bold")
     fig.text(0.46, 0.012, "arrow = forward   bar = forward, blocked   triangle = turn to that side   diamond = pickup   square = toggle\n"
-                          "S = Start   G = Goal   K = Key   D = Door   dark = wall   nothing drawn = the agent never took that action there",
+                          "S = Start   G = Goal   K = Key   D = Door   dark = wall   nothing drawn = the actor does not come to that state at the end of training, or never tried the action",
              ha="center", va="bottom", fontsize=8.5, color="#444444")
     fig.savefig(plots_dir / f"{env_id}_penalty_map_{file_tag}.png", dpi=150, bbox_inches="tight")
     plt.close(fig)
@@ -341,22 +357,44 @@ def plot_penalty_maps(env_id, learned_runs, learned_label, plots_dir):
         env.close()
         agent_action_names = action_names(env_id, action_set, num_actions)
 
-        ratings = rate_transitions(run["run_dir"], num_actions, width, height, device)
+        all_ratings = rate_transitions(run["run_dir"], num_actions, width, height, marks, device)
+
+        # ---- the states the actor still visits at the end of training ----
+        # Steps the actor stood in each state during the last quarter of training, when it acts on the final penalties
+        # and takes only 1 random action in 100.  (The transition table also holds every state that the two agents
+        # only reached while they explored at random, e.g. the start cell with the key already picked up.)
+        last_quarter_counts = np.load(run["run_dir"] / "state_action_counts_last_quarter.npy")     # (x, y, direction, action, stage)
+        visits = last_quarter_counts.sum(axis=3)                                                    # (x, y, direction, stage)
+        last_quarter_start = 0.75 * run["config"]["total_timesteps"]
+        episodes_in_last_quarter = sum(1 for row in run["episodes"] if float(row["global_step"]) >= last_quarter_start)
+        # at least 1 visit, so that a run without a finished episode in the last quarter does not count as visiting every state
+        visited = visits >= max(1.0, MIN_VISITS_PER_EPISODE * episodes_in_last_quarter)             # (x, y, direction, stage) bool
+        # only the actions of those states are drawn and counted
+        ratings = {}
+        for (x, y, direction, stage, action), rating in all_ratings.items():
+            if visited[x, y, direction, stage]:
+                ratings[(x, y, direction, stage, action)] = rating
+        if not ratings:
+            print(f"[plot_learned_penalty] {run['run_dir'].name}: no visited state in the transition table; map skipped")
+            continue
+
         stuck_outputs = [rating for rating, unchanged in ratings.values() if unchanged]
         moving_outputs = [rating for rating, unchanged in ratings.values() if not unchanged]
-        subtitle = (f"{learned_label}, seed {seed}: mean penalty size {np.mean(stuck_outputs):.2f} for the {len(stuck_outputs)} pairs that changed nothing, "
-                    f"{np.mean(moving_outputs):.2f} for the {len(moving_outputs)} moving ones")
+        subtitle = (f"{learned_label}, seed {seed}: the {int(visited.sum())} states the actor still visits in the last quarter of training "
+                    f"(at least once per {1 / MIN_VISITS_PER_EPISODE:.0f} episodes)\n"
+                    f"mean penalty size {np.mean(stuck_outputs) if stuck_outputs else 0.0:.2f} for their {len(stuck_outputs)} actions that change nothing, "
+                    f"{np.mean(moving_outputs) if moving_outputs else 0.0:.2f} for their {len(moving_outputs)} other actions")
         # DoorKey has three task stages and the transitions of each are separate: one map per stage.
-        # (file suffix, text for the title, key picked, door opened)
+        # (file suffix, text for the title, task stage: 0 = start, 1 = key picked up, 2 = door opened)
         if "DoorKey" in env_id:
-            stages = [("_initial", ", before the key is picked up", False, False),
-                      ("_key_picked", ", key picked up and door closed", True, False),
-                      ("_door_opened", ", door opened", True, True)]
+            stages = [("_initial", ", before the key is picked up", 0),
+                      ("_key_picked", ", key picked up and door closed", 1),
+                      ("_door_opened", ", door opened", 2)]
         else:
-            stages = [("", "", False, False)]
-        for stage_suffix, stage_title, has_key, door_open in stages:
+            stages = [("", "", 0)]
+        for stage_suffix, stage_title, stage in stages:
             plot_penalty_map(env_id, f"seed {seed}{stage_title}", f"seed{seed}{stage_suffix}", ratings, agent_action_names,
-                             walls, marks, has_key, door_open, plots_dir, subtitle)
+                             walls, marks, stage, plots_dir, subtitle)
 
 
 def main():

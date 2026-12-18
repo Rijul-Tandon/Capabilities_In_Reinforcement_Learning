@@ -1,8 +1,11 @@
-"""Compares the Q-values of two trained agents: for every free cell and facing direction it draws max_a Q(s, a) of
-both agents as heat maps (one figure per task stage) and a bar chart of the mean maximum Q-value.  The action written
-in a cell is the argmax of the Q-values (every agent acts by it; a penalty in the reward is already in the Q-values)."""
+"""Compares the Q-values of two trained agents: for every state (cell and facing direction) an agent still visits at
+the end of its training it draws max_a Q(s, a) as heat maps (one figure per task stage), and a bar chart of the mean
+maximum Q-value.  The action written in a cell is the argmax of the Q-values (every agent acts by it; a penalty in the
+reward is already in the Q-values)."""
 
 import argparse
+import csv
+import json
 import warnings
 from pathlib import Path
 
@@ -21,6 +24,12 @@ FALLBACK_PAIRS = [("ddqn_baseline", "ddqn_reward_shaping"), ("dqn_baseline", "dq
 DIRECTION_ROWS = [(3, "North"), (0, "East"), (1, "South"), (2, "West")]             # (MiniGrid direction, name), in drawing order
 DIRECTION_ARROWS = {0: "→", 1: "↓", 2: "←", 3: "↑"}
 ACTION_ABBREVIATIONS = {"left": "L", "right": "R", "forward": "F", "pickup": "P", "drop": "Dp", "toggle": "T", "done": "Dn"}
+
+# A state is drawn only if the agent stood in it at least this often per episode in the last quarter of its training
+# (0.1 = in one of every 10 episodes).  The states on the agent's path are visited about once per episode; a state it
+# only reaches by one of its few random actions (epsilon 0.01) far less often.  The Q-values of all other states (e.g.
+# the start cell with the key already picked up) say nothing about what the agent does, and are left out.
+MIN_VISITS_PER_EPISODE = 0.1
 
 FIGURE_DPI = 300
 WALL_COLOR = "#f0f0f0"
@@ -50,6 +59,18 @@ def find_models_by_seed(results_dir, env_id, exp_name):
         # the folders are read in sorted (= time) order, so the newest run of a seed replaces the older ones
         models[seed] = run_dir / "q_net.pt"
     return models
+
+
+def visited_states(run_dir):
+    """(width, height, 4 directions, 3 task stages) bool: the states the agent of this run still visits in the last quarter of its training."""
+    last_quarter_counts = np.load(run_dir / "state_action_counts_last_quarter.npy")     # (x, y, direction, action, stage); stage 0 = start, 1 = key picked up, 2 = door opened
+    visits = last_quarter_counts.sum(axis=3)                                            # (x, y, direction, stage): steps the agent stood in the state
+    with open(run_dir / "config.json", encoding="utf-8") as config_file:
+        last_quarter_start = 0.75 * json.load(config_file)["total_timesteps"]
+    with open(run_dir / "episodes.csv", newline="", encoding="utf-8") as episode_file:
+        episodes_in_last_quarter = sum(1 for row in csv.DictReader(episode_file) if float(row["global_step"]) >= last_quarter_start)
+    # at least 1 visit, so that a run without a finished episode in the last quarter does not count as visiting every state
+    return visits >= max(1.0, MIN_VISITS_PER_EPISODE * episodes_in_last_quarter)
 
 
 def wrapped_observation(env):
@@ -239,7 +260,8 @@ def plot_stage_heatmaps(env_id, seed, stage_name, agents, wall_mask, annotations
     color_bar = figure.colorbar(image, cax=figure.add_axes([0.90, 0.08, 0.02, 0.85]))
     color_bar.ax.tick_params(labelsize=8)
     color_bar.set_label(value_label, fontsize=9.5, fontweight="medium")
-    figure.text(0.44, 0.005, "S = Start   G = Goal   K = Key   D = Door", ha="center", va="bottom", fontsize=9, fontweight="medium",
+    figure.text(0.44, 0.005, "S = Start   G = Goal   K = Key   D = Door   empty cell = the agent does not come to that state at the end of its training",
+                ha="center", va="bottom", fontsize=9, fontweight="medium",
                 bbox=dict(boxstyle="round,pad=0.35", facecolor="white", edgecolor="#cccccc", alpha=0.95))
     combined_path = output_dir / f"{file_prefix}_combined{stage_suffix}.png"
     figure.savefig(combined_path, dpi=FIGURE_DPI, bbox_inches="tight")
@@ -295,7 +317,7 @@ def plot_bar_chart(summary, label_a, label_b, plots_dir):
                       yerr=[entry["b_std"] for entry in summary], capsize=4, error_kw=dict(lw=1.0, capthick=1.0),
                       label=label_b, color=bar_colors[1], edgecolor="white", linewidth=0.6)
 
-    axis.set_ylabel(f"Mean Maximum {value_name}", fontsize=10, fontweight="medium")
+    axis.set_ylabel(f"Mean Maximum {value_name} over the states the agent visits", fontsize=10, fontweight="medium")
     axis.set_title(f"{value_name} Comparison", fontsize=11, fontweight="bold", pad=10)
     axis.set_xticks(env_positions)
     axis.set_xticklabels([entry["env_id"].replace("MiniGrid-", "") for entry in summary], fontsize=9.5, fontweight="medium")
@@ -392,6 +414,9 @@ def main():
             q_net_b = QNetwork(observation_dim, num_actions, HIDDEN_SIZE).to(device)
             q_net_b.load_state_dict(torch.load(models_b[seed], map_location=device, weights_only=True))
             q_net_b.eval()
+            # the states each agent still visits at the end of its own training (the run folder of its model)
+            visited_a = visited_states(models_a[seed].parent)       # (width, height, 4 directions, 3 task stages) bool
+            visited_b = visited_states(models_b[seed].parent)
 
             values_name, max_value_name = "Q-values", "max Q"       # what the console lines call the numbers
             for stage, stage_name in stages:
@@ -399,9 +424,16 @@ def main():
                 q_values_a, wall_mask, annotations = compute_q_values(env, q_net_a, seed, device, stage)
                 print(f"    Computing {label_b} {values_name} for {stage_name or 'Stage 1'} …")
                 q_values_b, _, _ = compute_q_values(env, q_net_b, seed, device, stage)
+                # Only the states each agent visits keep their Q-values; the others become NaN, an empty cell.
+                # (stage - 1: the trainer numbers the task stages 0, 1, 2)
+                q_values_a[~visited_a[:, :, :, stage - 1]] = np.nan
+                q_values_b[~visited_b[:, :, :, stage - 1]] = np.nan
+                if np.isnan(q_values_a).all() and np.isnan(q_values_b).all():
+                    print(f"    Neither agent visits a state of this stage at the end of training; no heatmap ({stage_name})")
+                    continue
 
                 with warnings.catch_warnings():
-                    warnings.simplefilter("ignore", category=RuntimeWarning)        # wall cells are all-NaN
+                    warnings.simplefilter("ignore", category=RuntimeWarning)        # wall cells and unvisited states are all-NaN
                     stage_mean_a = np.nanmean(np.nanmax(q_values_a, axis=3))
                     stage_mean_b = np.nanmean(np.nanmax(q_values_b, axis=3))
                 mean_max_q_a.append(stage_mean_a)
@@ -417,10 +449,11 @@ def main():
 
         summary.append({
             "env_id": env_id,
-            "a_mean": float(np.mean(mean_max_q_a)),
-            "b_mean": float(np.mean(mean_max_q_b)),
-            "a_std": float(np.std(mean_max_q_a)) if len(mean_max_q_a) > 1 else 0.0,
-            "b_std": float(np.std(mean_max_q_b)) if len(mean_max_q_b) > 1 else 0.0,
+            # nanmean / nanstd: a stage the agent never reaches at the end of training has no value (NaN)
+            "a_mean": float(np.nanmean(mean_max_q_a)),
+            "b_mean": float(np.nanmean(mean_max_q_b)),
+            "a_std": float(np.nanstd(mean_max_q_a)) if len(mean_max_q_a) > 1 else 0.0,
+            "b_std": float(np.nanstd(mean_max_q_b)) if len(mean_max_q_b) > 1 else 0.0,
         })
 
     plot_bar_chart(summary, label_a, label_b, args.plots_dir)

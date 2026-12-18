@@ -34,7 +34,9 @@ from tqdm import tqdm
 
 # Reward of the environment (MarkovianStepPenaltyWrapper)
 GOAL_REWARD = 1.0                   # the step that reaches the goal
-STEP_REWARD = -0.01                 # every other step
+# Every other step.  0, as in the original MiniGrid, which has no step penalty (it was -0.01 until 2026-12-17).
+# A shorter path is still worth more through the discount: a goal reached after d steps is worth GAMMA ** (d - 1).
+STEP_REWARD = 0.0
 
 # Q-learning
 # Adam step size.  0.00171 killed the network on DoorKey 8x8 and 10x10: all 256 ReLU units of the first layer went
@@ -58,7 +60,7 @@ EXPLORATION_POWER = 0.5
 
 # Penalty in the reward.  PENALTY is the reward added to a fully penalised transition: by the manual rule of the
 # reward-shaped agent (ddqn_reward_shaping.py: the observation did not change, s - s' = 0), or by the penalty network
-# of the learned-penalty agent, which gives each action of a state a share of it between 0 and 1 (below).  This line is the only place that decides its size.
+# of the learned-penalty agent, which gives each action its own part of it, between 0 and 1 (below).  This line is the only place that decides its size.
 PENALTY = -1.0
 
 # Learned penalty (ddqn_learned_penalty.py).  Two agents run side by side, each in its own copy of the environment,
@@ -66,11 +68,13 @@ PENALTY = -1.0
 #   critic   a complete baseline agent: its own environment, its own epsilon-greedy actions, its own replay buffer,
 #            the ORIGINAL reward.  It never sees a penalty or a transition of the actor, and trains at every step.
 #   penalty  an MLP that reads a transition as [s, s', s - s', s' - s] together with the action a that made it (a
-#            one-hot vector) and gives it a score (any real number).  The scores of the actions of ONE state are
-#            rescaled to penalties: the action with the smallest score gets penalty 0, the one with the largest
-#            score gets PENALTY, the others lie in between (penalties_of_all_actions).  So in every state the
-#            penalties are never all 0, never all PENALTY and never all the same, by construction; the MLP only
-#            decides the order of the actions.  Its Adam learning rate is LEARNING_RATE, as for the Q-networks.
+#            one-hot vector) and gives it a score (any real number).  A sigmoid turns each score, on its own, into
+#            a penalty size between 0 and 1 (penalties_of_all_actions), and the penalty of the action is PENALTY
+#            times that size.  The actions of a state are not tied to each other: all of them can be free, or all
+#            of them penalised.  Its Adam learning rate is LEARNING_RATE, as for the Q-networks.  Unlike the
+#            Q-networks it has layer normalisation after each hidden layer (TransitionPenaltyNetwork), which keeps
+#            its scores smaller.  (A mask that drew one action per step, from a softmax over the sizes of the state,
+#            was tried on top of this on 2026-12-18 and taken out: the actor became slower than the baseline.)
 #   actor    the agent that is evaluated: exactly the reward-shaped agent, with the penalty network's value in place
 #            of the fixed rule.  Its own environment, actions and replay buffer; the buffer stores the shaped reward
 #            r + penalty(s, s').  Its TD target bootstraps from its own target network, never from the critic, and no
@@ -94,6 +98,10 @@ PENALTY = -1.0
 PENALTY_START_FRACTION = 0.25
 PENALTY_END_FRACTION = 0.75
 PENALTY_TURN_STEPS = 5000           # 500 gradient steps per turn (TRAIN_FREQUENCY 10)
+# Score of every transition before training: the bias of the penalty network's output layer, whose weights start at
+# zero.  sigmoid(-2) = 0.12, so every penalty starts at -0.12: small, and the same for every action.  (With the
+# default bias, about 0, every penalty would start at -0.5.)
+PENALTY_INITIAL_SCORE = -2.0
 
 # Hindsight experience replay (--her; Andrychowicz et al. 2017).  An episode that never reaches the goal still shows
 # how to reach every cell the agent did walk to.  Each transition is stored once, as it happened.  When a batch is
@@ -277,7 +285,7 @@ class MiniGridActionSubsetWrapper(gym.ActionWrapper):
 
 
 class MarkovianStepPenaltyWrapper(gym.RewardWrapper):
-    """Reward GOAL_REWARD (+1) for reaching the goal and STEP_REWARD (-0.01) for every other step."""
+    """Reward GOAL_REWARD (+1) for reaching the goal and STEP_REWARD (0: no step penalty) for every other step."""
 
     def reward(self, reward):
         # MiniGrid's own goal reward shrinks with the number of steps taken (so it is positive only at the goal);
@@ -386,14 +394,23 @@ class TransitionPenaltyNetwork(nn.Module):
         # pair at a time, it does not choose an action
         self.network = nn.Sequential(
             nn.Linear(4 * observation_dim + num_actions, hidden_size),
+            # Layer normalisation: for each input on its own, the hidden_size values of this layer are shifted and
+            # scaled to mean 0 and standard deviation 1 (then a learned scale and shift per unit).  The hidden values
+            # can then not grow during training, which keeps the scores smaller: within +-13 instead of +-49 on
+            # DoorKey 6x6 (2026-12-18).  A sigmoid at a score of 49 has a slope of about 5e-22 and cannot be corrected
+            # any more; at 13 it is about 2e-6.  The sizes still end near 0 or 1.
+            nn.LayerNorm(hidden_size),
             nn.ReLU(),
             nn.Linear(hidden_size, hidden_size),
+            nn.LayerNorm(hidden_size),
             nn.ReLU(),
             nn.Linear(hidden_size, 1),
         )
-        # Output layer (position 4 of the Sequential): zero weights, so every transition starts with the same score.
-        # With equal scores no action of a state is penalised: the network starts from "no penalty anywhere".
-        nn.init.zeros_(self.network[4].weight)
+        # Output layer (the last of the Sequential): zero weights and the bias PENALTY_INITIAL_SCORE, so every
+        # transition starts with the same score whatever its input, and every penalty size at sigmoid(-2) = 0.12:
+        # the network starts without holding any action back more than another.
+        nn.init.zeros_(self.network[-1].weight)
+        nn.init.constant_(self.network[-1].bias, PENALTY_INITIAL_SCORE)
 
     def forward(self, transition_vectors, one_hot_actions):
         # the action is joined to the transition as a one-hot vector: (..., 4 * observation_dim + num_actions)
@@ -457,22 +474,18 @@ def scores_of_all_actions(penalty_net, observations, next_observations_of_action
 
 def penalties_of_all_actions(penalty_net, observations, next_observations_of_actions, known):
     """penalty(s, a, s'_a) of every action a of every state of the batch: (batch, num_actions) values in [-1, 0].
-    Inside each state the action with the smallest score gets 0 and the one with the largest score gets PENALTY.
+    Each one comes from the score of its own action alone, through a sigmoid.
     observations: (batch, observation_dim); next_observations_of_actions: (batch, num_actions, observation_dim);
     known: (batch, num_actions) bool, False where the action was never taken in the state (penalty 0).
     Carries the gradient of the penalty network."""
     scores = scores_of_all_actions(penalty_net, observations, next_observations_of_actions)         # (batch, num_actions)
-    # The smallest and the largest score among the KNOWN actions of each state.  An unknown action is set to +inf
-    # (-inf) first, so that it can never be the smallest (largest).  Every state passed in has at least one known
-    # action: the one that was taken in it.
-    smallest_score = scores.masked_fill(~known, float("inf")).min(dim=1, keepdim=True).values       # (batch, 1)
-    largest_score = scores.masked_fill(~known, float("-inf")).max(dim=1, keepdim=True).values       # (batch, 1)
-    # Rescaled inside the state: 0 for the action with the smallest score, 1 for the one with the largest, in between
-    # for the others.  So the penalties of a state are never all 0, never all 1 and never all the same.
-    # 1e-6: if the scores of a state are all equal (or only one action is known) this is 0 / 1e-6 = 0: no penalty.
-    penalty_sizes = (scores - smallest_score) / (largest_score - smallest_score + 1e-6)             # (batch, num_actions), in [0, 1]
-    # an action that was never taken in the state has no penalty: the most hopeful guess, so that it is not held back
-    return PENALTY * penalty_sizes * known
+    # Sigmoid of each score on its own: a penalty size in (0, 1) per action.  The sizes of a state are not tied to
+    # each other and need not add up to anything: all of them can be near 0, or all near 1.
+    penalty_sizes = torch.sigmoid(scores)                                                           # (batch, num_actions)
+    # An action never taken in the state has no s'_a to score.  It gets no penalty, the most hopeful guess, so that
+    # it is not held back.
+    penalty_sizes = penalty_sizes * known.float()                                                   # 0 where s'_a is unknown
+    return PENALTY * penalty_sizes
 
 
 # ============================================================================
@@ -666,7 +679,7 @@ def train(args, double_dqn, penalty_type):
         learning_starts=LEARNING_STARTS, train_frequency=TRAIN_FREQUENCY, target_network_frequency=TARGET_NETWORK_FREQUENCY,
         start_epsilon=START_EPSILON, exploration_power=EXPLORATION_POWER, penalty=PENALTY,
         penalty_start_fraction=PENALTY_START_FRACTION, penalty_end_fraction=PENALTY_END_FRACTION, penalty_turn_steps=PENALTY_TURN_STEPS,
-        goal_reward=GOAL_REWARD, step_reward=STEP_REWARD,
+        penalty_initial_score=PENALTY_INITIAL_SCORE, goal_reward=GOAL_REWARD, step_reward=STEP_REWARD,
         double_dqn=double_dqn, penalty_type=penalty_type,
     )
     with open(run_dir / "config.json", "w", encoding="utf-8") as config_file:
@@ -765,7 +778,8 @@ def train(args, double_dqn, penalty_type):
         penalty_end_step = PENALTY_END_FRACTION * args.total_timesteps          # the turns end here; the actor trains on
         previous_phase = "warm-up"                                              # phase of the previous step (see the loop)
         print(f"[{args.exp_name}] learned penalty: MLP with {4 * observation_dim + num_actions} inputs ([s, s', s - s', s' - s] of observations of {observation_dim} values, and the one-hot action), "
-              f"two hidden layers of {HIDDEN_SIZE} units and 1 output, the score; in each state the smallest score gets penalty 0, the largest {PENALTY}.  "
+              f"two hidden layers of {HIDDEN_SIZE} units and 1 output, the score; the penalty of an action is {PENALTY} times the sigmoid of its own score "
+              f"(every score starts at {PENALTY_INITIAL_SCORE}).  "
               f"{'The penalties of the loaded network' if args.load_model else 'No penalty'} until step {penalty_start_step:.0f}, "
               f"then turns of {PENALTY_TURN_STEPS} steps until step {penalty_end_step:.0f}")
         last_penalty_loss = float("nan")            # loss of the last gradient step of the penalty network, for metrics.csv
@@ -779,7 +793,7 @@ def train(args, double_dqn, penalty_type):
         # pixels per grid cell in that picture: the whole picture is about 256 pixels wide, a cell at least 4
         snapshot_tile_pixels = max(4, 256 // max(env.unwrapped.width, env.unwrapped.height))
         snapshot_raw_scores = []                    # the scores of all actions of the state, (num_actions,) each
-        snapshot_penalty_sizes = []                 # the same scores after the rescaling inside the state, 0 to 1
+        snapshot_penalty_sizes = []                 # the sigmoid of each of those scores: the penalty sizes, 0 to 1 (0 for an unknown s'_a)
         snapshot_known = []                         # which actions had a known s'_a at that step
         snapshot_actions = []                       # the action the actor took
         snapshot_greedy = []                        # whether that action was the greedy one (False: a random action)
@@ -884,8 +898,8 @@ def train(args, double_dqn, penalty_type):
             transition_table.add(observation, action, next_observation)     # so that s'_a of this action is known next time
             with torch.no_grad():
                 observation_tensor = torch.tensor(observation, device=device).unsqueeze(0)              # (1, observation_dim)
-                # The penalty of a step depends on the scores of ALL actions of its state, so s'_a of every action
-                # taken so far in this state is needed (the action just taken is among them)
+                # s'_a of every action taken so far in this state (the action just taken is among them).  Only the
+                # penalty of the action taken goes into the reward; those of the other actions are for the snapshot below
                 next_observations_here, known_here = transition_table.next_observations(observation[None, :])
                 next_observations_here = torch.tensor(next_observations_here, device=device)            # (1, num_actions, observation_dim)
                 known_here = torch.tensor(known_here, device=device)                                    # (1, num_actions)
@@ -938,8 +952,7 @@ def train(args, double_dqn, penalty_type):
         # ---- end of episode ----
         if terminated or truncated:
             replay_buffer.end_episode()
-            # The reward is positive only on the step that reaches the goal.  (The episode return cannot be used:
-            # with -0.01 per step it is negative for a goal reached after more than 100 steps.)
+            # The reward is positive only on the step that reaches the goal.
             reached_goal = env_reward > 0
             recent_goals.append(float(reached_goal))
             goal_rate = float(np.mean(recent_goals))
@@ -1036,8 +1049,9 @@ def train(args, double_dqn, penalty_type):
                         actor_q_values = q_net(batch_observations)                                             # (batch, num_actions): the frozen actor
                         # the penalties the frozen actor learned, 0 for an unknown s'_a
                         old_penalties = penalties_of_all_actions(penalty_target_net, batch_observations, next_observations_of_actions, known)
-                    # The penalties being trained (with gradient), 0 for an unknown s'_a.  In every state the smallest
-                    # is 0 and the largest is PENALTY, so they cannot all become 0, all PENALTY or all the same.
+                    # The penalties being trained (with gradient), 0 for an unknown s'_a.  Each is PENALTY times the
+                    # sigmoid of its own score, so the network can change the penalty of one action of a state
+                    # without changing those of the others.
                     new_penalties = penalties_of_all_actions(penalty_net, batch_observations, next_observations_of_actions, known)   # (batch, num_actions)
                     # The actor's Q-values under the NEW penalties.  The actor was trained on rewards that held the old
                     # penalty, so its Q(s, a) already contains old penalty(s, s'_a) for the first step: that one is
@@ -1046,6 +1060,8 @@ def train(args, double_dqn, penalty_type):
                     shaped_q_values = actor_q_values - old_penalties + new_penalties                           # (batch, num_actions)
                     # The actor takes the argmax of these values.  The argmax has no gradient, so its soft version
                     # stands in for it: the softmax, the probability of each action being the one the actor takes.
+                    # It does not change when the same amount is added to every action of a state, so the loss below
+                    # only sets the DIFFERENCES between the penalties of a state, never their common level.
                     actor_policy = torch.softmax(shaped_q_values, dim=1)                                       # (batch, num_actions): pi(a | s)
                     # What the penalty network maximises: the critic's value of the action the actor takes
                     critic_value_of_actor = (actor_policy * critic_q_values).sum(dim=1)                        # (batch,): sum_a pi(a | s) Q_critic(s, a)

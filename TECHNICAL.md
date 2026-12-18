@@ -117,7 +117,7 @@ grid and the four MiniGrid tasks of the *No Prior Mask* paper (Zhong et al., 202
 - A BabyAI task is given as a sentence ("go to the yellow key"), which the wrappers drop. With `--fixed-layout` the
   objects and the sentence are the same in every episode, so the task is still well defined; without it the agent
   could not know which object is meant.
-- The reward is that of every environment here: +1 on the step that completes the task, −0.01 otherwise.
+- The reward is that of every environment here: +1 on the step that completes the task, 0 otherwise.
 - BabyAI sets short episode limits (72 steps for UnlockPickup-S6, 324 for Maze9Rooms-S6); `--max-steps` replaces them.
 
 **Grid size.** The size counts the outer wall ring, so a 6×6 grid has a 4×4 interior. Coordinates $(x, y)$ start at
@@ -141,9 +141,13 @@ by one that depends only on the transition:
 | Event | Reward |
 |---|---|
 | the step that reaches the goal | $+1$ |
-| every other step | $-0.01$ |
+| every other step | $0$ |
 
-An episode that never reaches the goal on DoorKey 10×10 therefore returns $1000 \times (-0.01) = -10$. This is the
+There is no step penalty, as in the original MiniGrid. An episode returns 1 if it reaches the goal and 0 if it does
+not, whatever its length; a shorter path is worth more only through the discount (a goal reached after $d$ steps is
+worth $\gamma^{d-1}$ at the start). Until 2026-12-17 every other step gave $-0.01$, also in every plot made before
+that day. For any sequence of actions the discounted return with that step penalty is $1.2$ times the return
+without it, minus $0.2$ (with $\gamma = 0.95$), so the actions of a state keep their order. This is the
 **original** (environment) reward. Penalties are added on top of it only for learning; see
 [section 7](#7-the-agents).
 
@@ -189,7 +193,7 @@ reads two of them and their difference both ways ([section 8](#8-the-learned-pen
 
 ```
 gym.make(env_id)
-  -> MarkovianStepPenaltyWrapper      reward: +1 at the goal, -0.01 otherwise
+  -> MarkovianStepPenaltyWrapper      reward: +1 at the goal, 0 otherwise
   -> MiniGridActionSubsetWrapper      only the actions of the task
   -> FullyObsWrapper                  the whole grid instead of the agent's 7x7 view
   -> ImgObsWrapper                    keep only the grid image of the observation dictionary
@@ -272,7 +276,7 @@ observation (112 / 196 / 304) -> Linear(256) -> ReLU -> Linear(256) -> ReLU -> L
 **Why the learning rate is 0.0003.** Until 2026-12-09 it was 0.00171. With that value the baseline failed on DoorKey
 8x8 (seeds 2 and 3) and DoorKey 10x10, and the saved Q-networks of the failed runs show why: every one of the 256
 ReLU units of the first hidden layer is inactive for every state. The network's output is then one constant,
-$-0.01 / (1 - \gamma)$, the value of walking forever, and no gradient reaches the first layer any more, so it cannot
+$-0.01 / (1 - \gamma)$, the value of walking forever under the step reward of $-0.01$ used then, and no gradient reaches the first layer any more, so it cannot
 recover ("dying ReLUs"). Even the successful runs kept only 4 to 9 active units. In local check runs on the fixed
 layout, one setting changed at a time (goal rate in the last quarter of training, DoorKey 10x10 seed 1 / 8x8 seed 2
 / 8x8 seed 3):
@@ -330,7 +334,7 @@ was the learning rate described above.)
 9. Every 1,000 steps: write one row to `metrics.csv`.
 
 **Hindsight experience replay (`--her`; Andrychowicz et al. 2017).** On a large grid nearly every episode ends
-without the goal, so every stored reward is −0.01. Such an episode still shows how to reach every cell the agent
+without the goal, so every stored reward is 0. Such an episode still shows how to reach every cell the agent
 walked to, and the goal is a cell of the observation image, so a stored transition can be redrawn as a transition
 towards one of those cells. All of it happens in `ReplayBuffer.sample`, on the copy of the batch; the buffer keeps
 every transition once, as it happened. For each transition of a batch, with $c_k$ the agent's cell after step $k$ of
@@ -344,7 +348,7 @@ its episode and $T$ the last step of that episode (the newest step, if the episo
 3. With probability 0.8 (`HER_SHARE`: 4 hindsight goals for every real one), and if the goal can be drawn: the real
    goal's cell is drawn empty in $s$ and $s'$, and the goal is drawn in $g$ in $s$, and in $s'$ unless the agent
    stands on it there (an agent on the goal hides it, as in MiniGrid).
-4. If $s'$ shows the agent in $g$, the step reached the hindsight goal: the stored reward −0.01 becomes +1 and
+4. If $s'$ shows the agent in $g$, the step reached the hindsight goal: the stored reward 0 becomes +1 and
    `terminated` becomes 1. Otherwise both stay.
 
 Every other transition of the batch keeps the real goal. The agent always acts on the real goal, and `episodes.csv`
@@ -373,7 +377,7 @@ a free cell 0.654 / 0.782 / 0.695 literal against 0.653 / 0.780 / 0.694 here; sh
   literal algorithm those entries exist; nearly all of them are "the agent already stands on the goal" (10.7 % of a
   minibatch on DoorKey 8×8, 1.5 % on 20×20), a state this environment does not have, because the episode ends at the
   goal.
-- The reward is the environment's ($+1$ at the goal, which ends the episode, $-0.01$ otherwise), not the paper's
+- The reward is the environment's ($+1$ at the goal, which ends the episode, $0$ otherwise), not the paper's
   example of $-1$ / $0$ without an end.
 - Transitions are stored at every step and one gradient step follows every 10 steps, as in the DQN here, instead of
   all gradient steps after the episode. A transition sampled while its episode still runs draws its goal from the
@@ -451,7 +455,7 @@ penalty network between them:
 | Network | Environment and replay buffer | Trained on | Role |
 |---|---|---|---|
 | critic $Q^c$ | its own: it chooses its own epsilon-greedy actions | the **original** reward, exactly as the baseline | judges the actor's steps; never sees a penalty or a transition of the actor, so neither can damage it |
-| penalty network $q_\eta$ | the states of batches of the actor's buffer | the critic's value of the actions the actor takes under its penalties | gives every transition a score; inside each state the scores are rescaled to penalties from 0 (smallest score) to $-1$ (largest score) |
+| penalty network $q_\eta$ | the states of batches of the actor's buffer | the critic's value of the actions the actor takes under its penalties | gives every transition a score; the penalty of the action is $-1$ times the sigmoid of that score |
 | actor $Q_\theta$ | its own; the buffer stores the shaped reward and is emptied when the penalties change | the shaped reward $r + \text{penalty}(s, s')$ | the agent that is evaluated, $a = \arg\max_a Q_\theta(s, a)$: the reward-shaped agent with the network's penalty in place of the fixed rule |
 
 The critic is the baseline agent trained in parallel: one run of this agent takes two environment steps per
@@ -481,7 +485,7 @@ The code is in [`src/dqn_common.py`](src/dqn_common.py): the classes `Transition
 $z_\eta(s, s')$ (any real number):
 
 ```
-[ s, s', s - s', s' - s, one-hot a ] (4 x 112 / 196 / 304, plus the number of actions) -> Linear(256) -> ReLU -> Linear(256) -> ReLU -> Linear(1) = score
+[ s, s', s - s', s' - s, one-hot a ] (4 x 112 / 196 / 304, plus the number of actions) -> Linear(256) -> LayerNorm -> ReLU -> Linear(256) -> LayerNorm -> ReLU -> Linear(1) = score
 ```
 
 - The input (`transition_inputs`) is the two observation vectors of
@@ -492,26 +496,145 @@ $z_\eta(s, s')$ (any real number):
   already follows from $s$ and the action here, so the action is new information only where several actions lead to
   the same $s'$ (the actions that change nothing): without it those always get the same score.
 - The network has one output: it rates one (transition, action) pair at a time, it does not choose.
-- The hidden layers start as the Q-network's do. The output layer starts with zero weights, so all scores are equal
-  at first.
+- Each hidden layer is followed by layer normalisation (`nn.LayerNorm`, before the ReLU), which the Q-networks do
+  not have: for each input on its own, the 256 values of the layer are shifted and scaled to mean 0 and standard
+  deviation 1, then a learned scale and shift per unit. It was added on 2026-12-18 to keep the scores small
+  (results below).
+- The hidden layers start as the Q-network's do. The output layer starts with zero weights and the bias
+  `PENALTY_INITIAL_SCORE` $= -2$, so all scores are equal at first.
 
-**From scores to penalties** (`penalties_of_all_actions`). The scores of the actions of one state are rescaled, the
-smallest to 0 and the largest to 1; the penalty is `PENALTY` $= -1$ times the result:
+**From scores to penalties** (`penalties_of_all_actions`). A sigmoid turns the score of each action, on its own,
+into a penalty size; the penalty is `PENALTY` $= -1$ times it:
 
-$$q_\eta(s, a) = \frac{z_\eta(s, s'_a) - \min_b z_\eta(s, s'_b)}{\max_b z_\eta(s, s'_b) - \min_b z_\eta(s, s'_b) + 10^{-6}} \in [0, 1], \qquad \text{penalty}_\eta(s, s'_a) = -\,q_\eta(s, a) \in [-1, 0]$$
+$$q_\eta(s, a) = \sigma\big(z_\eta(s, s'_a)\big) = \frac{1}{1 + \exp\big(-z_\eta(s, s'_a)\big)} \in (0, 1), \qquad \text{penalty}_\eta(s, s'_a) = -\,q_\eta(s, a) \in (-1, 0)$$
 
-The minimum and the maximum run over the actions $b$ of the state whose $s'_b$ is known (the transition table
-below); an action never taken in the state has penalty 0. Three things then hold in every state by construction:
+An action never taken in the state (its $s'_a$ is not in the transition table below) has penalty 0.
 
-- **Not all 0:** the action with the largest score has the full penalty $-1$.
-- **Not all $-1$:** the action with the smallest score has no penalty, so there is never a step cost on every action.
-- **Not all the same:** both of the above hold at once.
+- **Each action on its own.** The sizes of a state are not tied to each other and need not add up to anything:
+  all of them can be near 0 (no action of that state is penalised), or all near 1.
+- **The start.** Every score starts at `PENALTY_INITIAL_SCORE` $= -2$ (the bias of the output layer, whose weights
+  start at zero), so every size starts at $\sigma(-2) = 0.12$: a small step cost, the same for every action, which
+  does not change which action is best. With the default bias, about 0, every penalty would start at $-0.5$.
+- **The level is not set by the loss.** The objective of [8.3](#83-the-three-updates) only sees the differences
+  between the penalties of a state ("No regularisation term" there).
 
-There is no weight, no threshold and no rounding. The network only decides the order of the actions of a state and
-how the ones in between are spaced. When the scores of a state are all equal (the starting point), or only one of
-its actions is known, the fraction is $0 / 10^{-6} = 0$: no action is penalised. The price is that the penalty of a
-step depends on the other actions of its state ($s'_a$ of every known action is looked up when the step is stored),
-and that the rule is strict: a state with two differently scored actions always has one fully penalised action.
+There is no weight, no threshold and no rounding. The penalty of a step depends on its own score alone; $s'_a$ of
+the other known actions is still looked up when the step is stored, for the snapshot plot.
+
+**First local runs, still without layer normalisation** (DoorKey 6x6, fixed layout, seeds 1 to 3, 200,000 steps,
+2026-12-18; figure, table and scripts in `plots/sigmoid_penalty_6x6_20261218/`):
+
+- The scores saturate (they end between about $-49$ and $+48$): 90 to 96% of the sizes are below 0.01 or above
+  0.99, so the penalty is in effect a 0 / 1 switch per action.
+- It frees the critic's best action of a state (mean size 0.13 to 0.14) and penalises the others (0.80 to 0.92),
+  which is what the gradient of [8.3](#83-the-three-updates) asks for.
+- Mean size per action: left 0.53, right 0.61, forward 0.70, pickup 0.88, toggle 0.89 (under the softmax 0.39,
+  0.31, 0.20, 0.07, 0.03). Transitions that change nothing: 0.83 to 0.96 (softmax 0.05); `pickup` where it takes
+  the key: 0.00.
+- Seeds 1 and 2 reach the goal in every episode of the last quarter, with 13.2 and 16.5 steps per episode
+  (baseline 13.2 and 15.2; softmax 14.4 and 19.2).
+- Seed 3 fails. In the state after the key is picked up the network ends with the critic's best action
+  (`forward`) fully penalised and `pickup` and `toggle`, which change nothing there, free; the actor repeats
+  `pickup` to the end (goal rate 0 from step 120,000). The turns that followed, up to step 150,000, did not
+  correct it, which fits a saturated sigmoid (size 1.000) that passes almost no gradient to that score.
+
+**A sampled mask on top of the sizes** (tried on 2026-12-18 and taken out the same day; same setting and seeds;
+figure, table and scripts in `plots/sigmoid_mask_6x6_20261218/`). The aim was that not every action of a state is
+penalised at once. A softmax of the sizes over the actions of the state, with temperature $T = 0.5$, gave each
+action its probability of being the one action of the state that is penalised at a step:
+
+$$m_\eta(a \mid s) = \frac{\exp\big(q_\eta(s, a) / T\big)}{\sum_b \exp\big(q_\eta(s, b) / T\big)}$$
+
+At every step of the actor one action was drawn from it, and the step got the penalty of the action taken only if
+that was the drawn one. Averaged over the draw, action $a$ carried the mean penalty
+$-\,m_\eta(a \mid s)\, q_\eta(s, a)$, which stood in place of the penalty in the objective of
+[8.3](#83-the-three-updates); the mean penalties of a state add up to at most $-1$. The baseline on these seeds takes 13.2, 15.2 and 14.2 steps per episode, with
+0.8% of its steps changing nothing.
+
+| Last quarter of training, seeds 1 / 2 / 3 | sigmoid alone | mask over the sizes | mask over the raw scores (first version) |
+|---|---|---|---|
+| episodes that reach the goal | 1.000 / 1.000 / 0.000 | 0.999 / 0.995 / 0.996 | 0.998 / 0.976 / 0.997 |
+| steps per episode | 13.2 / 16.5 / 360 | 16.6 / 22.1 / 21.9 | 17.7 / 34.0 / 21.6 |
+| share of steps that change nothing | 0.005 / 0.086 / 0.975 | 0.189 / 0.299 / 0.343 | 0.260 / 0.559 / 0.345 |
+| largest mask probability of a state, mean | no mask | 0.47 / 0.44 / 0.53 | 0.90 / 0.90 / 0.90 |
+| states with one action drawn at more than 99% of the steps | no mask | 0 / 0 / 0 | 0.47 / 0.51 / 0.51 |
+| size of the critic's best action, of the other actions | 0.13, 0.92 / 0.13, 0.88 / 0.14, 0.80 | 0.02, 0.48 / 0.01, 0.22 / 0.03, 0.40 | 0.99, 1.00 / 0.99, 1.00 / 0.99, 1.00 |
+| mean penalty of the critic's best action, of the other actions | 0.13, 0.92 / 0.13, 0.88 / 0.14, 0.80 | 0.005, 0.18 / 0.006, 0.11 / 0.007, 0.18 | 0.004, 0.25 / 0.007, 0.25 / 0.006, 0.25 |
+| mean penalty of a transition that changes nothing | 0.96 / 0.92 / 0.83 | 0.08 / 0.02 / 0.05 | 0.06 / 0.10 / 0.05 |
+
+- **The stand-still failure is gone on these seeds.** All three seeds reach the goal with both versions of the mask,
+  and the final greedy policy with the mask over the sizes takes the critic's path (13, 15, 14 steps).
+- **The mask over the sizes stays random; the mask over the raw scores does not.** Over the raw scores (which grew to
+  between 19 and 31) one action was drawn at more than 99% of the steps in half of the states, every size went
+  to 1, and the softmax alone decided the penalty: the rule of 2026-12-17 again. That version was replaced by the
+  softmax over the sizes before any GitHub run.
+- **The penalties are smaller and their order turns round.** Mean penalty per step with the mask over the sizes:
+  left 0.21, right 0.21, forward 0.14, pickup 0.04, toggle 0.04 (sigmoid alone: 0.53, 0.61, 0.70, 0.88, 0.89). A
+  transition that changes nothing carries 0.02 to 0.08, less than one that changes something (0.15 to 0.24).
+  The mask caps the mean penalties of a state at a sum of 1 (they sum to 0.45 to 0.74 here, against 3.4 to 3.8
+  under the sigmoid alone), and the loss spends that sum on the actions the critic values least, which are the
+  wrong turns and moves: the critic values an action that changes nothing at $\gamma V(s)$, only a little below
+  its best action. (This reading is not tested on its own.)
+- **The sizes still saturate.** 95% of them are below 0.01 or above 0.99 and the scores end between $-46$ and
+  $+35$, so a wrong entry would still get almost no gradient. What the mask changes is its cost: an action of
+  size 1 is drawn at no more than 65% of the steps (when every other size of the state is 0), and at 20% when
+  all five sizes are 1.
+- **While it trains, the actor is slower than the baseline** on every seed (16.6 to 22.1 steps per episode against
+  13.2 to 15.2), with 19 to 34% of its steps changing nothing, in every block of 10,000 steps of the second half.
+
+**Layer normalisation in the penalty network** (2026-12-18; DoorKey 6x6 and Empty-Random 6x6, fixed layout, seeds 1
+to 3, 200,000 steps; figure, tables and scripts in `plots/layer_norm_6x6_20261218/`). It was added against the
+saturation above: the slope of the sigmoid at a score $z$ is $\sigma(z)\,(1 - \sigma(z)) \approx e^{-|z|}$, about
+$5 \cdot 10^{-22}$ at $|z| = 49$, and every gradient that reaches the score is multiplied by it. Two rules were run
+with it: the sigmoid alone, which is the rule in the code, and the sigmoid with the mask above.
+
+| DoorKey 6x6, last quarter, seeds 1 / 2 / 3 | sigmoid alone | sigmoid alone + layer norm (in the code) | sigmoid + mask | sigmoid + mask + layer norm |
+|---|---|---|---|---|
+| episodes that reach the goal | 1.000 / 1.000 / 0.000 | 1.000 / 1.000 / 1.000 | 0.999 / 0.995 / 0.996 | 0.998 / 0.985 / 0.999 |
+| steps per episode (baseline 13.2 / 15.2 / 14.2) | 13.2 / 16.5 / 360 | 13.2 / 15.5 / 14.2 | 16.6 / 22.1 / 21.9 | 17.4 / 30.4 / 18.5 |
+| share of steps that change nothing | 0.005 / 0.086 / 0.975 | 0.004 / 0.022 / 0.007 | 0.189 / 0.299 / 0.343 | 0.246 / 0.488 / 0.235 |
+| scores, lowest and highest over the seeds | $-49$, $+48$ | $-13$, $+12$ | $-46$, $+35$ | $-13$, $+13$ |
+| sizes below 0.01 or above 0.99 | 0.958 / 0.903 / 0.932 | 0.997 / 0.964 / 0.995 | 0.958 / 0.954 / 0.953 | 0.987 / 0.936 / 0.982 |
+| mean penalty of a transition that changes nothing | 0.96 / 0.92 / 0.83 | 0.98 / 0.97 / 0.93 | 0.08 / 0.02 / 0.05 | 0.05 / 0.02 / 0.05 |
+| final greedy policy: steps to the goal | 13 / 15 / never | 13 / 15 / 14 | 13 / 15 / 14 | 13 / never / 14 |
+
+| Empty-Random 6x6, last quarter, seeds 1 / 2 / 3 | baseline | sigmoid alone + layer norm (in the code) | sigmoid + mask + layer norm |
+|---|---|---|---|
+| episodes that reach the goal | | 1.000 / 1.000 / 1.000 | 1.000 / 1.000 / 0.999 |
+| steps per episode | 5.1 / 3.1 / 7.1 | 5.1 / 3.0 / 7.1 | 5.2 / 3.0 / 7.3 |
+| share of steps that change nothing | 0.001 / 0.008 / 0.002 | 0.001 / 0.001 / 0.000 | 0.021 / 0.003 / 0.027 |
+| mean penalty of a transition that changes nothing | | 1.00 / 0.79 / 1.00 | 0.31 / 0.31 / 0.31 |
+
+- **The scores are smaller, the sizes still saturate.** With layer normalisation the scores end within $\pm 13$
+  instead of $\pm 49$, so the slope of the sigmoid is about $2 \cdot 10^{-6}$ instead of $5 \cdot 10^{-22}$. The
+  sizes are still below 0.01 or above 0.99 in 94 to 100% of the entries: layer normalisation fixes the scale of the
+  hidden values, but the output layer's weights still grow until the gradient is gone.
+- **The sigmoid alone with layer normalisation is the best version of these runs, and the rule in the code.** No seed stands still, the
+  actor is as fast as the baseline on DoorKey and Empty, and the penalty is a 0 / 1 picture of the critic's greedy
+  policy: the critic's best action of a state has a mean size of 0.03 to 0.13, the other actions 0.88 to 0.92
+  (DoorKey). Three seeds do not show that the failure of seed 3 cannot come back.
+- **With the mask, layer normalisation does not help.** The DoorKey actor stays slower than the baseline on every
+  seed, and the final greedy policy of seed 2 turns left and right for ever in one state after the key is picked
+  up, where neither turn carries a penalty. On Empty the masked agent matches the baseline. The mask was taken out
+  for that reason.
+- **MinAtar** has the same network change (layer normalisation after the convolution and after the linear layer).
+  It was not trained in this form: the last MinAtar run, with the mask, was stopped at step 18,500 of 24,000 after
+  every phase of the schedule had started, without an error, and the network was checked on a made-up batch.
+
+Two rules that tie the actions of a state together came before the sigmoid:
+
+- Until 2026-12-17 the scores were rescaled, the smallest of a state to size 0 and the largest to 1:
+  $q_\eta(s, a) = \big(z_a - \min_b z_b\big) / \big(\max_b z_b - \min_b z_b + 10^{-6}\big)$. That rule fixed one free
+  and one fully penalised action in every state, also where no action deserves a penalty, and it used only the
+  order of the scores, which stayed almost equal inside a state.
+- On 2026-12-17 a softmax over the $k$ known actions of the state's $n$ was tried:
+  $q_\eta(s, a) = \frac{k}{n} \exp(z_a) / \sum_b \exp(z_b)$, so the sizes of a state sum to 1. In local runs on
+  DoorKey 6x6 (3 seeds) it put the penalty on the turn and forward actions the critic values least (mean size
+  0.20 to 0.39 per action) and almost none on `pickup` and `toggle` (0.03 to 0.07).
+
+The sigmoid replaced the softmax the same day. It is the rule of 2026-12-09 again, from before the regularisation
+terms and the rescaling, now with the action as an input. On 2026-12-18 it got layer normalisation; the mask tried that day was taken out again. MinAtar changed each time
+([9.3](#93-the-learned-penalty-on-minatar)).
 
 **The transition table** (`TransitionTable`) serves the training of the penalty network
 ([8.3](#83-the-three-updates)), which needs the state $s'_a$ every action $a$ leads to from $s$. It remembers what
@@ -582,6 +705,7 @@ action it then takes is what the network maximises. In three steps:
 
    $$\tilde{Q}_\eta(s, a) = Q_\theta(s, a) - \text{penalty}_{\eta^-}(s, s'_a) + \text{penalty}_\eta(s, s'_a)$$
 
+   Both penalties are the mean penalties $-m q$ of [8.1](#81-the-penalty-network-and-the-transition-table).
    $s'_a$ comes from the transition table (an unknown $s'_a$ has penalty 0 in both terms). When a turn starts
    $\eta = \eta^-$ and $\tilde{Q}_\eta = Q_\theta$: the starting point is the actor as it is.
 2. *The action the actor takes.* It is $\arg\max_a \tilde{Q}_\eta(s, a)$, which has no gradient; its soft version
@@ -597,15 +721,17 @@ action it then takes is what the network maximises. In three steps:
 The gradient of $V$ with respect to the penalty of one action is, up to the factor $1/B$,
 $\pi_\eta(a \mid s) \, \big(Q^c(s, a) - \sum_b \pi_\eta(b \mid s) Q^c(s, b)\big)$:
 the penalty of an action the critic values above the actor's average choice moves towards 0, that of an action
-below it towards $-1$ (through the scores, and inside the limits the rescaling sets). Every action of the state takes part, whichever one the actor actually took.
+below it towards $-1$ (each through its own score and the sigmoid of 8.1). Every action of the state takes part, whichever one the actor actually took.
 
 The loss is $L_{\text{penalty}}(\eta) = -V(\eta)$ and nothing else.
 
-**No regularisation term.** The softmax does not change when all actions of a state get the same penalty, so $V$
-does not see the common level of the penalties of a state: with free penalties it can end with no transition
-penalised (the agent is the baseline) or with every transition penalised (a step cost, the baseline again). The
-rescaling of [8.1](#81-the-penalty-network-and-the-transition-table) fixes that level by construction (smallest 0,
-largest $-1$ in every state), so nothing has to be added to the loss. Regularisation terms were tried in place of
+**No regularisation term.** The policy softmax $\pi_\eta$ does not change when all actions of a state get the same
+penalty, so $V$ does not see the common level of the penalties of a state, only their differences. With the per-action
+sigmoid of [8.1](#81-the-penalty-network-and-the-transition-table) nothing sets that level: it is where the scores
+start ($-0.12$) plus whatever the gradient above and the network's generalisation add, and it can end with no
+transition penalised (the agent is the baseline) or with every transition penalised alike (a step cost, the
+baseline again). The two rules the sigmoid replaced on 2026-12-17 set the level by construction (the rescaling:
+smallest 0, largest $-1$; the softmax: the penalties of a state sum to $-1$). Regularisation terms were tried before
 the rescaling on 2026-12-09 / 10 and taken out before any GitHub run: on the share of penalised actions,
 $m (1 - m)$; on the norm of the penalties, $(\lVert P \rVert_2 / \sqrt{N} - 0.577)^2$; on a small variance,
 $\max(0, 0.01 - \text{Var}(P))$; and on a small standard deviation, $\max(0, 0.1 - \text{std}(P))$. In local runs on
@@ -634,9 +760,13 @@ of its recent transitions).
 time of each step (none in the warm-up). The run folder also holds `critic_net.pt`, `penalty_net.pt` and
 `transition_table.npz`; `q_net.pt` is the actor. `plot_learned_penalty.py` draws the penalty columns over training,
 with the end of the warm-up and the end of the turns marked, and the **penalty maps**: it runs the trained network
-on every (state, action) pair of the transition table and draws, for every cell and facing direction, one mark per
-action the agent tried there, coloured by the penalty size $q_\eta$ (one figure per task stage; the state of a pair is
-read off its observation vector).
+on the (state, action) pairs of the transition table and draws, for every state the actor still visits at the end
+of training, one mark per action tried there, coloured by the penalty size $q_\eta$ (one figure
+per task stage; the state of a pair is read off its observation vector). A state counts as visited when the actor
+stood in it at least once per 10 episodes in the last quarter of training (`MIN_VISITS_PER_EPISODE`, counted from
+`state_action_counts_last_quarter.npy`). The table also holds every state the two agents only reached while they
+explored, such as the start cell with the key already picked up; those are left out. `plot_q_values.py` applies
+the same rule to its heat maps, for each agent with its own visits.
 
 ---
 
@@ -775,10 +905,11 @@ the game's random number generator, hence it is exact once sticky actions are sw
   their own, except Freeway).
 - Penalty network: the same layers with one output, the score, on the stacked channels $[s, s', s - s', s' - s]$
   (the difference channels are all zeros when the action changes nothing). The one-hot action is joined to the
-  output of the convolution, before the first linear layer. The scores of the six actions of a state
-  are rescaled to penalties as on MiniGrid ([8.1](#81-the-penalty-network-and-the-transition-table)): smallest
-  score 0, largest score `PENALTY` $= -1$ (a MinAtar point is worth $+1$). Every $s'_a$ is known here; when every
-  action leads to the same observation the scores are equal and no action is penalised.
+  output of the convolution, before the first linear layer; layer normalisation follows the convolution and that
+  linear layer. Each score goes through the sigmoid of
+  MiniGrid ([8.1](#81-the-penalty-network-and-the-transition-table)), and the penalty is `PENALTY` $= -1$ times
+  it (a MinAtar point is worth $+1$). Every $s'_a$ is known here, so no action is left at penalty 0 for being
+  untried; every penalty starts at $-0.12$.
 - Critic, actor, schedule and the three updates are those of [8.2](#82-the-schedule) and
   [8.3](#83-the-three-updates): the critic is a baseline agent in its own copy of the game (seeded differently, so
   it meets its own random events) with its own replay buffer; no penalty for the first 25% of training, then turns of
@@ -835,9 +966,9 @@ Training length and exploration follow from the grid size inside `dqn_common.py`
 | Folder | Script | Content |
 |---|---|---|
 | `reward_comparison/` | `plot_comparison.py`, `plot_state_action_freq.py` | original return, shaped return and goal rate over training, per seed and as the mean over seeds; evaluation heat maps of visited cells and preferred actions |
-| `visualizing_q_values*/` | `plot_q_values.py` | $\max_a Q(s, a)$ of two agents for every cell, facing direction and task stage, with the argmax action written in the cell |
+| `visualizing_q_values*/` | `plot_q_values.py` | $\max_a Q(s, a)$ of two agents for every state (cell, facing direction, task stage) the agent still visits at the end of its own training, with the argmax action written in the cell |
 | `action_freq/` | `plot_training_action_freq.py` | JSON report of the useless actions taken during training |
-| `learned_penalty/` | `plot_learned_penalty.py`, `plot_penalty_snapshot.py` | the learned penalty over training: the penalty size (0 to 1; the penalty is $-1$ times it) for the transitions that change nothing, for the moving ones and for those chosen greedily, with the end of the warm-up and of the turns marked (`learned_penalty_values.png`), its loss (`learned_penalty_loss.png`); the penalty maps, one per seed and task stage (`<env>_penalty_map_seed<k>[_stage].png`): every action the agent tried in every state, coloured by the network's output, one panel per facing direction; the stuck rate and episode length of all agents (`stuck_rate_by_agent.png`, `episode_length_by_agent.png`); one snapshot from the middle of training for the lowest seed (`<env>_penalty_snapshot_seed<k>.png`): up to 8 different states of the first episode the actor starts in the second half of training, each drawn as a picture of the grid (MinAtar: the observation, one colour per object) with one bar per action under it: the penalty size after the rescaling inside the state, with the raw score of the penalty network written beside it. The action the actor took is marked in blue (`(random)` in the title when it was not the greedy one); `not tried yet` is an action whose next state was not known yet |
+| `learned_penalty/` | `plot_learned_penalty.py`, `plot_penalty_snapshot.py` | the learned penalty over training: the penalty size (0 to 1; the penalty is $-1$ times it) for the transitions that change nothing, for the moving ones and for those chosen greedily, with the end of the warm-up and of the turns marked (`learned_penalty_values.png`), its loss (`learned_penalty_loss.png`); the penalty maps, one per seed and task stage (`<env>_penalty_map_seed<k>[_stage].png`): every action tried in the states the actor still visits at the end of training, coloured by its mean penalty size per step, one panel per facing direction; the stuck rate and episode length of all agents (`stuck_rate_by_agent.png`, `episode_length_by_agent.png`); one snapshot from the middle of training for the lowest seed (`<env>_penalty_snapshot_seed<k>.png`): up to 8 different states of the first episode the actor starts in the second half of training, each drawn as a picture of the grid (MinAtar: the observation, one colour per object) with one bar per action under it: the penalty size (the sigmoid of the score), with the raw score of the penalty network written beside it. The action the actor took is marked in blue (`(random)` in the title when it was not the greedy one); `not tried yet` is an action whose next state was not known yet |
 | run folder root | `statistical_analysis.py` (`run_experiments.yml` only) | paired Wilcoxon signed-rank test, reward shaping against the baseline |
 
 **`run_atari_learned_penalty.yml`** runs [section 9.2](#92-the-learned-penalty-on-atari) on one game, with its own
@@ -1006,7 +1137,7 @@ Each training run writes a folder `results/<env_id>__<agent>__<seed>__<timestamp
 | `critic_net.pt` | learned penalty only: the critic, a baseline agent trained beside the actor on the original reward |
 | `state_action_counts*.npy` | how often each action was taken in each (cell, direction, stage): whole training, last half, last quarter |
 | `penalty_net.pt` | learned penalty only: the trained penalty network |
-| `penalty_snapshot.npz` | learned penalty only, written as soon as it is complete: for up to 30 steps of the first episode the actor starts in the second half of training, a picture of the state (`frames`; MinAtar: `observations` and `channel_names`), the scores of all actions (`raw_scores`), the penalty sizes after the rescaling (`penalty_sizes`), which actions had a known $s'_a$ (`known`), the action taken (`actions`) and whether it was the greedy one (`greedy`); from the network whose penalties the actor's reward carries at that step |
+| `penalty_snapshot.npz` | learned penalty only, written as soon as it is complete: for up to 30 steps of the first episode the actor starts in the second half of training, a picture of the state (`frames`; MinAtar: `observations` and `channel_names`), the scores of all actions (`raw_scores`), the penalty sizes those scores give (`penalty_sizes`), which actions had a known $s'_a$ (`known`), the action taken (`actions`) and whether it was the greedy one (`greedy`); from the network whose penalties the actor's reward carries at that step |
 | `transition_table.npz` | learned penalty only: the transition table, what every action did in every state the agent visited (the observations of $s$ and $s'$ of every (state, action) pair taken) |
 
 An Atari run of `dqn_atari_learned_penalty.py` writes `config.json`, `episodes.csv` (step, return, length, epsilon),

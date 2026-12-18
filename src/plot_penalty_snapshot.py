@@ -1,6 +1,6 @@
 """Snapshot of the learned penalty from the middle of training, for one seed of one environment (MiniGrid or MinAtar):
-a few states of one episode of the actor, each drawn as a picture of the grid, with the penalty of every action in that
-state beside it (after the rescaling inside the state) and the raw score it comes from.  Reads penalty_snapshot.npz."""
+a few states of one episode of the actor, each drawn as a picture of the grid, with the penalty size of every action in
+that state beside it and the raw score it comes from.  Reads penalty_snapshot.npz."""
 
 import argparse
 from pathlib import Path
@@ -45,7 +45,7 @@ def main():
     greedy = snapshot["greedy"]                 # (steps,): False where that action was a random one
     known = snapshot["known"]                   # (steps, num_actions): False where s'_a was not known yet (MiniGrid only)
     raw_scores = snapshot["raw_scores"]         # (steps, num_actions): the penalty network's scores
-    penalty_sizes = snapshot["penalty_sizes"]   # (steps, num_actions): the scores rescaled inside the state, 0 to 1
+    penalty_sizes = snapshot["penalty_sizes"]   # (steps, num_actions): the sigmoid of each score: the penalty sizes, 0 to 1
     action_names = snapshot["action_names"]
     if len(actions) == 0:
         print(f"The snapshot of {run_dir} is empty (no episode started in the second half of training)")
@@ -112,7 +112,7 @@ def main():
         bar_axis.set_xlabel("penalty size (0 = none, 1 = the full penalty of -1)", fontsize=8)
 
     figure.suptitle(f"{args.env_id}, seed {seed}: the learned penalty in the middle of training\n"
-                    f"Under each state: the penalty of every action after the rescaling inside the state, and its raw score.  "
+                    f"Under each state: the penalty size of every action, and the raw score it comes from.  "
                     f"Blue = the action the actor took.", fontsize=11)
     figure.tight_layout(rect=(0, 0.05, 1, 1))       # the bottom 5 % of the figure is kept free for the legend below
     if channel_names:
