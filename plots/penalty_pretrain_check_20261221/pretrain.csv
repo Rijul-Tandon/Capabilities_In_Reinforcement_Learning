@@ -1,0 +1,22 @@
+env_id,penalty_network,seed,goal_rate_last_quarter,steps_per_episode_last_quarter,first_step_goal_rate_095,lowest_goal_rate_after_warm_up,share_of_steps_that_change_nothing_last_quarter,penalty_size_stuck_last_quarter,penalty_size_move_last_quarter,table_pairs,final_size_pairs_that_change_nothing,final_size_pairs_that_change_the_state,lowest_score,highest_score,share_of_pairs_with_sigmoid_slope_below_001,pretrained_share_of_pairs_on_the_side_of_the_label,pretrained_share_of_pairs_with_sigmoid_slope_below_001,mean_score_change_since_pretraining,share_of_pairs_whose_size_crossed_05_since_pretraining
+MiniGrid-DoorKey-6x6-v0,"256-256 on [s, s', s-s', s'-s] (until 2026-12-19)",1,1.0,13.2,27943.0,1.0,0.0041,0.995,0.004,600,0.983,0.532,-13.1,11.8,0.997,,,,
+MiniGrid-DoorKey-6x6-v0,"256-256 on [s, s', s-s', s'-s] (until 2026-12-19)",2,1.0,15.5,44331.0,0.93,0.0221,0.424,0.005,760,0.971,0.536,-13.4,11.4,0.964,,,,
+MiniGrid-DoorKey-6x6-v0,"256-256 on [s, s', s-s', s'-s] (until 2026-12-19)",3,1.0,14.2,30584.0,0.95,0.0071,0.757,0.003,760,0.931,0.505,-13.1,12.0,0.995,,,,
+MiniGrid-DoorKey-6x6-v0,"latents, one hidden layer (2026-12-19)",1,1.0,13.2,27004.0,0.98,0.0057,1.0,0.004,600,1.0,0.528,-14.2,12.3,0.993,,,,
+MiniGrid-DoorKey-6x6-v0,"latents, one hidden layer (2026-12-19)",2,1.0,16.1,41830.0,0.93,0.058,0.081,0.003,759,0.917,0.497,-14.9,12.9,0.989,,,,
+MiniGrid-DoorKey-6x6-v0,"latents, one hidden layer (2026-12-19)",3,0.999,14.4,34367.0,0.93,0.0107,0.934,0.08,760,0.972,0.56,-16.1,12.1,0.92,,,,
+MiniGrid-DoorKey-6x6-v0,"latents, second hidden layer with skip connection",1,1.0,13.2,27004.0,0.89,0.0079,0.694,0.004,600,0.979,0.534,-17.8,13.3,0.988,,,,
+MiniGrid-DoorKey-6x6-v0,"latents, second hidden layer with skip connection",2,1.0,16.3,41830.0,0.91,0.0693,0.11,0.003,760,0.922,0.499,-18.3,13.3,0.999,,,,
+MiniGrid-DoorKey-6x6-v0,"latents, second hidden layer with skip connection",3,1.0,14.3,34367.0,0.91,0.0115,0.646,0.004,760,0.927,0.512,-18.4,13.7,0.991,,,,
+MiniGrid-DoorKey-6x6-v0,"latents, one hidden layer, pre-trained (2026-12-21)",1,1.0,13.2,27004.0,0.97,0.0042,0.981,0.004,600,0.977,0.588,-9.0,5.8,0.945,1.0,0.397,5.09,0.313
+MiniGrid-DoorKey-6x6-v0,"latents, one hidden layer, pre-trained (2026-12-21)",2,0.0,360.0,41830.0,0.0,0.9543,0.005,0.284,759,0.931,0.603,-8.7,5.6,0.847,1.0,0.404,4.93,0.348
+MiniGrid-DoorKey-6x6-v0,"latents, one hidden layer, pre-trained (2026-12-21)",3,0.999,14.8,34367.0,0.74,0.0463,0.075,0.004,760,0.964,0.588,-8.8,5.8,0.921,1.0,0.414,5.17,0.326
+MiniGrid-Empty-Random-6x6-v0,"256-256 on [s, s', s-s', s'-s] (until 2026-12-19)",1,1.0,5.1,23257.0,1.0,0.0006,0.999,0.006,180,1.0,0.62,-15.1,10.8,1.0,,,,
+MiniGrid-Empty-Random-6x6-v0,"256-256 on [s, s', s-s', s'-s] (until 2026-12-19)",2,1.0,3.0,21411.0,0.98,0.0011,0.974,0.005,180,0.786,0.53,-13.4,12.8,1.0,,,,
+MiniGrid-Empty-Random-6x6-v0,"256-256 on [s, s', s-s', s'-s] (until 2026-12-19)",3,1.0,7.1,23722.0,1.0,0.0004,1.0,0.006,180,1.0,0.62,-14.5,12.0,1.0,,,,
+MiniGrid-Empty-Random-6x6-v0,"latents, second hidden layer with skip connection",1,1.0,5.1,23298.0,1.0,0.0006,1.0,0.007,180,1.0,0.639,-15.1,12.8,1.0,,,,
+MiniGrid-Empty-Random-6x6-v0,"latents, second hidden layer with skip connection",2,1.0,3.0,22316.0,0.99,0.0011,1.0,0.005,180,1.0,0.608,-15.0,12.4,1.0,,,,
+MiniGrid-Empty-Random-6x6-v0,"latents, second hidden layer with skip connection",3,1.0,7.1,24308.0,1.0,0.0004,1.0,0.006,180,1.0,0.62,-15.7,12.0,1.0,,,,
+MiniGrid-Empty-Random-6x6-v0,"latents, one hidden layer, pre-trained (2026-12-21)",1,1.0,5.1,23298.0,0.98,0.0006,0.948,0.006,180,1.0,0.628,-10.0,11.3,0.928,1.0,0.917,10.5,0.578
+MiniGrid-Empty-Random-6x6-v0,"latents, one hidden layer, pre-trained (2026-12-21)",2,1.0,3.0,22316.0,0.98,0.0011,0.999,0.005,180,0.999,0.589,-9.9,10.8,0.917,1.0,0.911,9.33,0.544
+MiniGrid-Empty-Random-6x6-v0,"latents, one hidden layer, pre-trained (2026-12-21)",3,1.0,7.1,24308.0,0.93,0.0004,0.994,0.006,180,1.0,0.603,-9.7,10.7,1.0,1.0,0.906,9.97,0.556

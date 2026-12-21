@@ -190,6 +190,10 @@ jobs:
           # One snapshot from the middle of training, lowest seed: states of one episode drawn on the grid, each with
           # the penalty of every action in it
           python src/plot_penalty_snapshot.py --env-id "$ENV_ID" --plots-dir "${PLOTS_DIR}/learned_penalty"
+          # The weights of every layer of the actor, the critic and the penalty network as heat maps, which of their
+          # units are inactive, and the penalty network's scores after its pre-training against the end of training
+          # (two figures per seed).  A failure of this plot does not stop the step: the plots above are kept.
+          python src/plot_network_weights.py --env-id "$ENV_ID" --plots-dir "${PLOTS_DIR}/network_weights" || echo "plot_network_weights.py failed for $ENV_ID"
 
       - name: Commit and Push Plots
         run: |

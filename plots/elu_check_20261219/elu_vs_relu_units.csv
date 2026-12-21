@@ -1,0 +1,37 @@
+runs,activation,seed,network,goal_rate_last_quarter,steps_per_episode_last_quarter,states,layer1_active_units,layer1_used_units,layer1_active_share_per_state,layer1_far_below_zero_everywhere,layer2_active_units,layer2_used_units,layer2_active_share_per_state,layer2_far_below_zero_everywhere
+DoorKey 6x6 baseline,relu,1,q_net,1.0,13.2,156,142,97,0.27,0,104,86,0.248,0
+DoorKey 6x6 baseline,relu,2,q_net,1.0,15.2,156,136,114,0.269,0,110,89,0.246,0
+DoorKey 6x6 baseline,relu,3,q_net,1.0,14.2,156,132,99,0.247,0,116,95,0.249,0
+DoorKey 6x6 baseline,elu,1,q_net,0.999,14.4,156,240,256,0.465,0,216,256,0.422,0
+DoorKey 6x6 baseline,elu,2,q_net,0.998,17.8,156,241,256,0.463,0,235,256,0.412,0
+DoorKey 6x6 baseline,elu,3,q_net,0.998,15.6,156,236,256,0.486,0,240,256,0.47,0
+DoorKey 8x8 baseline,relu,1,q_net,1.0,19.6,372,95,52,0.142,0,82,72,0.208,0
+DoorKey 8x8 baseline,relu,2,q_net,1.0,20.6,372,66,42,0.085,0,101,83,0.214,0
+DoorKey 8x8 baseline,relu,3,q_net,1.0,16.6,372,74,40,0.111,0,102,92,0.251,0
+DoorKey 8x8 baseline,elu,1,q_net,1.0,19.7,372,244,256,0.461,0,242,254,0.483,0
+DoorKey 8x8 baseline,elu,2,q_net,1.0,21.8,372,247,256,0.477,0,250,256,0.464,0
+DoorKey 8x8 baseline,elu,3,q_net,1.0,16.4,372,246,256,0.48,0,246,256,0.478,0
+DoorKey 6x6 learned penalty,relu,1,q_net,1.0,13.2,156,98,87,0.201,0,137,131,0.242,0
+DoorKey 6x6 learned penalty,relu,1,critic_net,1.0,13.2,156,148,108,0.265,0,101,79,0.231,0
+DoorKey 6x6 learned penalty,relu,2,q_net,1.0,15.5,156,88,78,0.195,0,89,81,0.173,0
+DoorKey 6x6 learned penalty,relu,2,critic_net,1.0,15.5,156,144,123,0.306,0,83,71,0.18,0
+DoorKey 6x6 learned penalty,relu,3,q_net,1.0,14.2,156,84,76,0.168,0,119,106,0.215,0
+DoorKey 6x6 learned penalty,relu,3,critic_net,1.0,14.2,156,141,113,0.269,0,98,85,0.204,0
+DoorKey 6x6 learned penalty,elu,1,q_net,1.0,15.2,156,251,256,0.479,0,244,256,0.374,0
+DoorKey 6x6 learned penalty,elu,1,critic_net,1.0,15.2,156,241,256,0.473,0,219,256,0.478,0
+DoorKey 6x6 learned penalty,elu,2,q_net,0.0,360.0,156,150,256,0.436,0,122,175,0.448,66
+DoorKey 6x6 learned penalty,elu,2,critic_net,0.0,360.0,156,244,256,0.491,0,237,256,0.42,0
+DoorKey 6x6 learned penalty,elu,3,q_net,0.312,312.7,156,255,256,0.533,0,238,256,0.26,0
+DoorKey 6x6 learned penalty,elu,3,critic_net,0.312,312.7,156,247,256,0.467,0,248,256,0.471,0
+DoorKey 6x6 not trained,relu,1,untrained,nan,nan,156,180,155,0.491,0,199,157,0.549,0
+DoorKey 6x6 not trained,relu,2,untrained,nan,nan,156,191,168,0.517,0,183,150,0.502,0
+DoorKey 6x6 not trained,relu,3,untrained,nan,nan,156,193,170,0.489,0,183,143,0.494,0
+DoorKey 6x6 not trained,elu,1,untrained,nan,nan,156,180,256,0.491,0,198,256,0.54,0
+DoorKey 6x6 not trained,elu,2,untrained,nan,nan,156,191,256,0.517,0,184,256,0.49,0
+DoorKey 6x6 not trained,elu,3,untrained,nan,nan,156,193,256,0.489,0,190,256,0.52,0
+DoorKey 8x8 not trained,relu,1,untrained,nan,nan,372,194,167,0.546,0,194,136,0.487,0
+DoorKey 8x8 not trained,relu,2,untrained,nan,nan,372,188,156,0.485,0,185,142,0.514,0
+DoorKey 8x8 not trained,relu,3,untrained,nan,nan,372,182,149,0.467,0,177,125,0.473,0
+DoorKey 8x8 not trained,elu,1,untrained,nan,nan,372,194,256,0.546,0,187,256,0.478,0
+DoorKey 8x8 not trained,elu,2,untrained,nan,nan,372,188,256,0.485,0,184,256,0.508,0
+DoorKey 8x8 not trained,elu,3,untrained,nan,nan,372,182,256,0.467,0,182,256,0.5,0

@@ -1,0 +1,12 @@
+DoorKey 20x20, milliseconds per environment step (six runs at the same time, one thread each)
+   baseline         training (after the first 2,000 steps)   before:    7.5 ms   after:    6.3 ms
+   learned_penalty  warm-up, critic and actor train          before:   17.1 ms   after:   13.1 ms
+   learned_penalty  penalty network's turn                   before:   47.0 ms   after:   20.2 ms
+   learned_penalty  actor's turn                             before:   18.0 ms   after:   12.0 ms
+   learned_penalty  actor alone                              before:   18.3 ms   after:   13.7 ms
+
+DoorKey 20x20, number of weights and biases of each saved network
+   before  q_net.pt          375,557
+   before  penalty_net.pt  1,301,505
+   after   q_net.pt          161,349
+   after   penalty_net.pt    211,393

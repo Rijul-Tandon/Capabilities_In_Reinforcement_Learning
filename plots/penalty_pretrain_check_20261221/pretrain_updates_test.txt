@@ -1,0 +1,54 @@
+d_penalty_6x6/latent/results/MiniGrid-DoorKey-6x6-v0__ddqn_learned_penalty__1__1797681033/transition_table.npz
+  seed 1: 600 pairs (292 change nothing), 300 train pairs, 300 test pairs
+       25 updates: train accuracy 0.510, test accuracy 0.517; scores of 'changes nothing'   -1.1 to  -1.0, of 'changes the state'   -1.2 to  -1.1; slope below 0.01 in 0.00 of the pairs, median slope 0.1909
+       50 updates: train accuracy 0.510, test accuracy 0.517; scores of 'changes nothing'   -0.6 to  -0.3, of 'changes the state'   -1.8 to  -0.3; slope below 0.01 in 0.00 of the pairs, median slope 0.2356
+      100 updates: train accuracy 0.997, test accuracy 0.983; scores of 'changes nothing'    0.2 to   1.4, of 'changes the state'   -4.0 to   1.0; slope below 0.01 in 0.00 of the pairs, median slope 0.1560
+      200 updates: train accuracy 1.000, test accuracy 0.977; scores of 'changes nothing'   -0.9 to   3.0, of 'changes the state'   -5.7 to   2.2; slope below 0.01 in 0.42 of the pairs, median slope 0.0377
+      500 updates: train accuracy 1.000, test accuracy 0.960; scores of 'changes nothing'   -3.8 to   4.7, of 'changes the state'   -7.6 to   3.8; slope below 0.01 in 0.85 of the pairs, median slope 0.0089
+     1000 updates: train accuracy 1.000, test accuracy 0.953; scores of 'changes nothing'   -7.0 to   6.0, of 'changes the state'   -9.0 to   5.2; slope below 0.01 in 0.96 of the pairs, median slope 0.0026
+     2000 updates: train accuracy 1.000, test accuracy 0.947; scores of 'changes nothing'   -9.9 to   7.3, of 'changes the state'  -10.8 to   6.6; slope below 0.01 in 0.96 of the pairs, median slope 0.0007
+d_penalty_6x6/latent/results/MiniGrid-DoorKey-6x6-v0__ddqn_learned_penalty__1__1797681033/transition_table.npz
+  seed 2: 600 pairs (292 change nothing), 300 train pairs, 300 test pairs
+       25 updates: train accuracy 0.513, test accuracy 0.513; scores of 'changes nothing'   -1.1 to  -1.0, of 'changes the state'   -1.1 to  -1.0; slope below 0.01 in 0.00 of the pairs, median slope 0.1919
+       50 updates: train accuracy 0.513, test accuracy 0.513; scores of 'changes nothing'   -0.5 to  -0.3, of 'changes the state'   -1.2 to  -0.3; slope below 0.01 in 0.00 of the pairs, median slope 0.2383
+      100 updates: train accuracy 0.987, test accuracy 0.990; scores of 'changes nothing'    0.8 to   1.4, of 'changes the state'   -3.8 to   1.1; slope below 0.01 in 0.00 of the pairs, median slope 0.1585
+      200 updates: train accuracy 1.000, test accuracy 0.997; scores of 'changes nothing'    1.2 to   3.1, of 'changes the state'   -5.7 to   1.8; slope below 0.01 in 0.32 of the pairs, median slope 0.0404
+      500 updates: train accuracy 1.000, test accuracy 0.970; scores of 'changes nothing'    1.6 to   4.9, of 'changes the state'   -7.6 to   1.9; slope below 0.01 in 0.84 of the pairs, median slope 0.0078
+     1000 updates: train accuracy 1.000, test accuracy 0.967; scores of 'changes nothing'    0.8 to   6.1, of 'changes the state'   -9.2 to   3.1; slope below 0.01 in 0.91 of the pairs, median slope 0.0023
+     2000 updates: train accuracy 1.000, test accuracy 0.947; scores of 'changes nothing'   -2.8 to   7.4, of 'changes the state'  -10.9 to   5.1; slope below 0.01 in 0.93 of the pairs, median slope 0.0006
+t/time_20x20/after/results/MiniGrid-DoorKey-20x20-v0__ddqn_learned_penalty__1__1797680614/transition_table.npz
+  seed 1: 5342 pairs (2017 change nothing), 2646 train pairs, 2696 test pairs
+       25 updates: train accuracy 0.628, test accuracy 0.617; scores of 'changes nothing'   -1.1 to  -1.1, of 'changes the state'   -1.1 to  -1.1; slope below 0.01 in 0.00 of the pairs, median slope 0.1888
+       50 updates: train accuracy 0.628, test accuracy 0.617; scores of 'changes nothing'   -1.5 to  -0.5, of 'changes the state'   -1.8 to  -0.5; slope below 0.01 in 0.00 of the pairs, median slope 0.1567
+      100 updates: train accuracy 0.983, test accuracy 0.977; scores of 'changes nothing'   -2.4 to   1.5, of 'changes the state'   -3.7 to   1.4; slope below 0.01 in 0.00 of the pairs, median slope 0.0844
+      200 updates: train accuracy 0.983, test accuracy 0.977; scores of 'changes nothing'   -1.8 to   3.1, of 'changes the state'   -5.2 to   3.0; slope below 0.01 in 0.41 of the pairs, median slope 0.0423
+      500 updates: train accuracy 1.000, test accuracy 0.974; scores of 'changes nothing'    1.6 to   5.6, of 'changes the state'   -8.1 to   4.5; slope below 0.01 in 0.94 of the pairs, median slope 0.0017
+     1000 updates: train accuracy 1.000, test accuracy 0.977; scores of 'changes nothing'    2.2 to   7.5, of 'changes the state'   -9.8 to   5.7; slope below 0.01 in 0.97 of the pairs, median slope 0.0004
+     2000 updates: train accuracy 1.000, test accuracy 0.976; scores of 'changes nothing'    2.9 to   9.3, of 'changes the state'  -12.1 to   7.0; slope below 0.01 in 0.98 of the pairs, median slope 0.0001
+t/time_20x20/after/results/MiniGrid-DoorKey-20x20-v0__ddqn_learned_penalty__1__1797680614/transition_table.npz
+  seed 2: 5342 pairs (2017 change nothing), 2671 train pairs, 2671 test pairs
+       25 updates: train accuracy 0.626, test accuracy 0.619; scores of 'changes nothing'   -1.1 to  -1.1, of 'changes the state'   -1.1 to  -1.1; slope below 0.01 in 0.00 of the pairs, median slope 0.1891
+       50 updates: train accuracy 0.626, test accuracy 0.619; scores of 'changes nothing'   -1.0 to  -0.4, of 'changes the state'   -1.6 to  -0.4; slope below 0.01 in 0.00 of the pairs, median slope 0.2000
+      100 updates: train accuracy 0.981, test accuracy 0.980; scores of 'changes nothing'   -2.6 to   1.5, of 'changes the state'   -3.9 to   1.4; slope below 0.01 in 0.00 of the pairs, median slope 0.0775
+      200 updates: train accuracy 0.999, test accuracy 0.979; scores of 'changes nothing'   -0.7 to   3.1, of 'changes the state'   -5.5 to   2.9; slope below 0.01 in 0.45 of the pairs, median slope 0.0177
+      500 updates: train accuracy 1.000, test accuracy 0.984; scores of 'changes nothing'    0.7 to   4.9, of 'changes the state'   -7.9 to   4.1; slope below 0.01 in 0.93 of the pairs, median slope 0.0016
+     1000 updates: train accuracy 1.000, test accuracy 0.985; scores of 'changes nothing'   -0.4 to   6.1, of 'changes the state'   -9.7 to   5.3; slope below 0.01 in 0.97 of the pairs, median slope 0.0003
+     2000 updates: train accuracy 1.000, test accuracy 0.986; scores of 'changes nothing'   -0.9 to   7.5, of 'changes the state'  -11.8 to   6.6; slope below 0.01 in 0.98 of the pairs, median slope 0.0001
+moid_layer_norm/results/MiniGrid-Empty-Random-6x6-v0__ddqn_learned_penalty__1__1797597921/transition_table.npz
+  seed 1: 180 pairs (14 change nothing), 90 train pairs, 90 test pairs
+       25 updates: train accuracy 0.944, test accuracy 0.900; scores of 'changes nothing'   -2.7 to  -2.5, of 'changes the state'   -2.8 to  -2.5; slope below 0.01 in 0.00 of the pairs, median slope 0.0594
+       50 updates: train accuracy 0.944, test accuracy 0.900; scores of 'changes nothing'   -3.2 to  -1.6, of 'changes the state'   -3.4 to  -2.0; slope below 0.01 in 0.00 of the pairs, median slope 0.0405
+      100 updates: train accuracy 1.000, test accuracy 0.900; scores of 'changes nothing'   -5.0 to   0.8, of 'changes the state'   -5.0 to  -0.4; slope below 0.01 in 0.67 of the pairs, median slope 0.0084
+      200 updates: train accuracy 1.000, test accuracy 0.889; scores of 'changes nothing'   -6.6 to   2.6, of 'changes the state'   -6.6 to   0.4; slope below 0.01 in 0.91 of the pairs, median slope 0.0018
+      500 updates: train accuracy 1.000, test accuracy 0.867; scores of 'changes nothing'   -9.5 to   4.6, of 'changes the state'   -9.5 to   1.4; slope below 0.01 in 0.94 of the pairs, median slope 0.0002
+     1000 updates: train accuracy 1.000, test accuracy 0.878; scores of 'changes nothing'  -11.4 to   6.1, of 'changes the state'  -11.4 to   2.2; slope below 0.01 in 0.97 of the pairs, median slope 0.0000
+     2000 updates: train accuracy 1.000, test accuracy 0.878; scores of 'changes nothing'  -13.0 to   7.7, of 'changes the state'  -13.1 to   3.0; slope below 0.01 in 0.97 of the pairs, median slope 0.0000
+moid_layer_norm/results/MiniGrid-Empty-Random-6x6-v0__ddqn_learned_penalty__1__1797597921/transition_table.npz
+  seed 2: 180 pairs (14 change nothing), 90 train pairs, 90 test pairs
+       25 updates: train accuracy 0.922, test accuracy 0.922; scores of 'changes nothing'   -2.3 to  -2.2, of 'changes the state'   -2.6 to  -2.2; slope below 0.01 in 0.00 of the pairs, median slope 0.0764
+       50 updates: train accuracy 0.922, test accuracy 0.922; scores of 'changes nothing'   -2.8 to  -1.2, of 'changes the state'   -3.5 to  -1.8; slope below 0.01 in 0.00 of the pairs, median slope 0.0493
+      100 updates: train accuracy 1.000, test accuracy 0.922; scores of 'changes nothing'   -4.7 to   1.0, of 'changes the state'   -5.1 to  -0.6; slope below 0.01 in 0.60 of the pairs, median slope 0.0091
+      200 updates: train accuracy 1.000, test accuracy 0.911; scores of 'changes nothing'   -6.1 to   2.9, of 'changes the state'   -6.5 to   0.4; slope below 0.01 in 0.86 of the pairs, median slope 0.0023
+      500 updates: train accuracy 1.000, test accuracy 0.911; scores of 'changes nothing'   -7.9 to   4.9, of 'changes the state'   -8.5 to   1.4; slope below 0.01 in 0.94 of the pairs, median slope 0.0004
+     1000 updates: train accuracy 1.000, test accuracy 0.900; scores of 'changes nothing'   -9.5 to   6.4, of 'changes the state'  -10.3 to   2.1; slope below 0.01 in 0.94 of the pairs, median slope 0.0001
+     2000 updates: train accuracy 1.000, test accuracy 0.900; scores of 'changes nothing'  -11.1 to   8.0, of 'changes the state'  -12.2 to   3.0; slope below 0.01 in 0.95 of the pairs, median slope 0.0000

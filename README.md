@@ -14,7 +14,7 @@ these agent types:
 | **DDQN Baseline** | `ddqn_baseline.py` | Double DQN — decouples action selection from evaluation to reduce overestimation. No reward shaping. |
 | **DDQN Baseline + HER** | `ddqn_baseline_her.py` | The baseline with hindsight experience replay: part of every replay batch is given a goal the agent did reach, so the Q-network learns $Q(s, g, a)$ for many goal cells $g$. See [Hindsight Experience Replay](#hindsight-experience-replay). |
 | **DDQN Reward-Shaped** | `ddqn_reward_shaping.py` | Same Double DQN with a fixed penalty (`-1.0`) when an action causes no observable state change (e.g., walking into a wall). |
-| **DDQN Learned Penalty** | `ddqn_learned_penalty.py` | Two agents side by side and a penalty network between them: a critic, which is a complete baseline agent in its own copy of the environment (own actions, own replay buffer, original reward); a penalty network that reads the transition `[s, s', s - s', s' - s]` together with the action that made it and gives it a score, the penalty of the action being -1 times the sigmoid of that score; and an actor, the agent that is evaluated: the reward-shaped agent with the penalty network's value in place of the fixed rule, whose replay buffer is emptied whenever its penalties change. After a warm-up without penalty the penalty network (it maximises the critic's value of the actions the actor takes under its penalties) and the actor train in turns. |
+| **DDQN Learned Penalty** | `ddqn_learned_penalty.py` | Two agents side by side and a penalty network between them: a critic, which is a complete baseline agent in its own copy of the environment (own actions, own replay buffer, original reward); a penalty network that reads the transition `s → s'` (as the latents its first layer makes of `s` and `s'`) together with the action that made it and gives it a score, the penalty of the action being -1 times the sigmoid of that score; and an actor, the agent that is evaluated: the reward-shaped agent with the penalty network's value in place of the fixed rule, whose replay buffer is emptied whenever its penalties change. After a warm-up without penalty the penalty network (it maximises the critic's value of the actions the actor takes under its penalties) and the actor train in turns. |
 
 The penalties are a lightweight proxy for capability-aware learning: if an action
 is useless in a state, the agent should learn to avoid it there.
@@ -107,15 +107,33 @@ This is the **original reward**. The shaped agents add their penalty to it only 
 ## DQN Architecture
 
 ```
-Input (112 / 196 / 304) → Linear(256) → ReLU → Linear(256) → ReLU → Linear(num_actions)
+Input (112 / 196 / 304) → Linear(64) → ReLU → Linear(256) → ReLU → Linear(num_actions)
+                          latent: a compact representation of the state
+
+grids with a side above 10: one more hidden layer, with layer normalisation
+Input → Linear(64) → ReLU → Linear(256) → ReLU → Linear(256) → LayerNorm → ReLU → Linear(num_actions)
 ```
+
+The first layer has only 64 units: most values of an observation are the same in every state of a layout (walls,
+empty cells), so this layer has to keep what tells the states apart. Until 2026-12-19 the network had two hidden
+layers of 256 units; a Q-network saved before that date cannot be loaded by the current scripts. No network has a
+skip connection: until 2026-12-21 the output of the extra layer of the large grids was added to its input.
+
+Local check on the fixed layout, seeds 1 to 3 (`plots/latent_64_check_20261219/`): with the 64-unit first layer the
+baseline reaches a goal rate of 95% at 28k / 38k / 34k steps on DoorKey 6x6 (29k / 36k / 34k before) and at 57k /
+87k / 83k on DoorKey 8x8 (61k / 76k / 78k before), and ends at 100% in all six runs; the learned-penalty agent on
+DoorKey 6x6 ends at 100%, 100% and 99.9%. On DoorKey 20x20 a step of the penalty network's turn takes 20 ms instead
+of 47 ms. The extra layer of the large grids (then still with its skip connection), switched on by hand on DoorKey
+8x8, ended slightly worse there (goal rate 99.6 to 99.8%, episodes 12 to 21% longer); the large grids themselves
+have not been run, and the extra layer without the skip connection has not been trained at all. Details in
+[TECHNICAL.md](TECHNICAL.md), section 6.
 
 Every hyperparameter of the DQN agents is decided in the configuration section at the top of `src/dqn_common.py`;
 this table only repeats those values.
 
 | Hyperparameter | Value |
 |---|---|
-| Hidden layers | 2 × 256 neurons |
+| Layers | 64 units (`LATENT_SIZE`, the latent of the state), then 256 (`HIDDEN_SIZE`); on grids with a side above 10 one more layer of 256 with layer normalisation (no skip connection since 2026-12-21) |
 | Learning rate | 3e-4 (Adam optimizer; 1.71e-3 until 2026-12-09, see below) |
 | Replay buffer size | 30,000 transitions |
 | Batch size | 128 |
@@ -125,8 +143,8 @@ this table only repeats those values.
 | Train frequency | Every 10 environment steps |
 | Start epsilon | 1.0 (100% random) |
 | Penalty (reward shaping) | -1.0 |
-| Learned-penalty network | MLP that reads `[s, s', s - s', s' - s]` and the one-hot action, 2 hidden layers × 256 units (the Q-network's size), each followed by layer normalisation, one output, the score of the transition; the penalty of an action is -1 times the sigmoid of its own score, and every score starts at -2 (`PENALTY_INITIAL_SCORE`), a penalty of -0.12; Adam with the Q-networks' learning rate, 3e-4 (it had its own, 1e-3, until 2026-12-11) |
-| Learned-penalty schedule | no penalty for the first 25% of training (`PENALTY_START_FRACTION`; critic and actor both learn the original reward); then turns of 5,000 steps (`PENALTY_TURN_STEPS`), penalty network and actor alternating, until 75% (`PENALTY_END_FRACTION`); then the actor to the end |
+| Learned-penalty network | MLP whose first layer (64 units, the same layer for `s` and `s'`) turns the two observations into latents `z` and `z'`; it reads `[z, z', z - z', z' - z]` and the one-hot action with a hidden layer of 256 units, layer normalisation after every layer, one output, the score of the transition; the penalty of an action is -1 times the sigmoid of its own score, and every score starts at -2 (`PENALTY_INITIAL_SCORE`), a penalty of -0.12; Adam with the Q-networks' learning rate, 3e-4 (it had its own, 1e-3, until 2026-12-11) |
+| Learned-penalty schedule | no penalty for the first 25% of training (`PENALTY_START_FRACTION`; critic and actor both learn the original reward); at its end the penalty network is pre-trained once, with 200 supervised steps (`PENALTY_PRETRAIN_UPDATES`) on the label 1 for an action that changed nothing and 0 for one that changed the state; then turns of 5,000 steps (`PENALTY_TURN_STEPS`), penalty network and actor alternating, until 75% (`PENALTY_END_FRACTION`); then the actor to the end |
 
 **Learning rate, changed on 2026-12-09 from 1.71e-3 to 3e-4.** With 1.71e-3 the baseline failed on DoorKey 8x8
 (seeds 2 and 3) and DoorKey 10x10: in every failed run all 256 ReLU units of the first hidden layer had become
@@ -144,6 +162,12 @@ With 3e-4 the baseline also reaches 100% on DoorKey 10x10 seeds 2 and 3 and Door
 reward-shaped agent on DoorKey 6x6, 8x8 and 10x10. A larger replay buffer (100,000) and a higher discount factor
 (0.99) did not help; training every 4 steps instead of 10 fixed two of the three failing runs. Every plot committed
 before this date was made with 1.71e-3.
+
+**ELU units, tried on 2026-12-19 and taken out.** With ELU in place of ReLU in the Q-network (two hidden layers of
+256 units then), the first-layer units that are active in at least one state went from 132 to 142 of 256 to 236 to
+241 on DoorKey 6x6, and from 66 to 95 to 244 to 247 on DoorKey 8x8 (fixed layout, seeds 1 to 3,
+`plots/elu_check_20261219/`). It did not help learning: the baseline reached 100% later in all six pairs of runs,
+and the learned-penalty agent on DoorKey 6x6 reached 100%, 0% and 31% against 100% on all three seeds with ReLU.
 
 Three settings depend on the grid size. Epsilon decays from 1.0 to the end value over the exploration fraction of
 the total timesteps as `end + (1 - end) * (1 - progress) ** 0.5`, a square root that keeps epsilon higher than a
@@ -182,7 +206,8 @@ by side, each in its own copy of the environment, with a penalty network between
 
 ```
 critic   a complete baseline agent: own environment, own epsilon-greedy actions, own replay buffer, ORIGINAL reward
-penalty  [ s, s', s - s', s' - s, one-hot action ] → Linear(256) → LayerNorm → ReLU → Linear(256) → LayerNorm → ReLU → Linear(1) = score of the transition
+penalty  z = ReLU(LayerNorm(Linear(64)(s))), and z' from s' with the same layer
+         [ z, z', z - z', z' - z, one-hot action ] → Linear(256) → LayerNorm → ReLU → Linear(1) = score of the transition
          penalty(s, s'_a) = -1 * sigmoid(score_a) = -1 / (1 + exp(-score_a))
          each action on its own: the penalties of a state are not tied to each other
 actor    the agent that is evaluated: the reward-shaped agent with penalty(s, s') in place of the fixed rule;
@@ -201,6 +226,12 @@ actor    the agent that is evaluated: the reward-shaped agent with penalty(s, s'
   transitions before its first update of a turn.
 - **Warm-up.** For the first 25% of training there is no penalty: the actor learns the original reward, as the
   critic does. The penalty network's first feedback then comes from a critic that already tells actions apart.
+- **Pre-training of the penalty network, once, when the warm-up ends** (since 2026-12-21). 200 supervised gradient
+  steps (`PENALTY_PRETRAIN_UPDATES`) on the (state, action) pairs the two agents made in the warm-up, with the rule
+  of the reward-shaped agent as the label: penalty size 1 where the action changed nothing (`s - s' = 0`), 0 where
+  it changed the state. The loss is the binary cross-entropy between `sigmoid(score)` and the label. The turns
+  below then start from that rule instead of from equal penalties. (Not done with `--load-model`: the loaded
+  penalty network is already trained.)
 - **Then the penalty network and the actor train in turns** of 5,000 steps each, until 75% of training; after that
   the actor trains on to the end. In the penalty network's turn the actor still acts but does not train.
 - **The penalty network's turn.** The network gives new penalties; the actor would act by the argmax of its
@@ -222,7 +253,7 @@ actor    the agent that is evaluated: the reward-shaped agent with penalty(s, s'
   - Every score starts at -2 (`PENALTY_INITIAL_SCORE`: the bias of the output layer, whose weights start at
     zero), so every penalty starts at -0.12: a small step cost, the same for every action, which does not change
     which action is best.
-  - The penalty network has a `LayerNorm` after each hidden layer (the Q-networks have none), which keeps its
+  - The penalty network has a `LayerNorm` after every layer (the Q-networks only in the extra layer of the large grids), which keeps its
     scores smaller (results below).
   - The objective above only sets the differences between the penalties of a state (the policy softmax does not
     change when all actions of a state get the same penalty): it lowers the penalty of an action the critic
@@ -245,6 +276,20 @@ actor    the agent that is evaluated: the reward-shaped agent with penalty(s, s'
     and 0.94 on average, the transitions that change nothing 0.93 to 0.98, the critic's best action of a state
     0.03 to 0.13. On Empty the agent matches the baseline as well (5.1, 3.0 and 7.1 steps against 5.1, 3.1 and
     7.1). Three seeds do not show that the failure of seed 3 cannot come back.
+  - *A second hidden layer with a skip connection was tried on 2026-12-20 and taken out the next day.* The output
+    of the second hidden layer was added to its input, on every grid size. Local runs (same setting and seeds; `plots/penalty_skip_check_20261220/`): all
+    three DoorKey seeds and all three Empty seeds reach the goal in every episode of the last quarter, with 13.2,
+    16.3 and 14.3 steps per episode on DoorKey (13.2, 16.1 and 14.4 without the second layer). The scores saturate
+    as before: they end between -18 and +14, and 99 to 100% of the sizes are below 0.01 or above 0.99. The sigmoid
+    comes after the output layer, so a skip connection does not go around it.
+  - *Supervised pre-training (2026-12-21).* Local runs (same setting and seeds;
+    `plots/penalty_pretrain_check_20261221/`): after the 200 pre-training steps every (state, action) pair is on
+    the side of its label, but the turns then overwrite the rule: the scores move by 5 on average and a third of
+    the pairs change side. DoorKey seeds 1 and 3 and all three Empty seeds reach the goal as before (13.2 and 14.8
+    steps per episode on DoorKey). DoorKey seed 2 fails: the turns free `pickup` and `toggle` in a state where
+    they change nothing, and the actor repeats `toggle` from step 100,000 to the end (goal rate 0). The penalty
+    network has no inactive units to speak of (60 or 61 of 64 latent units, all 256 hidden units active), and its
+    scores did move after the pre-training, so the gradient is not what stops it.
   - *A sampled mask on top of the sizes was tried on 2026-12-18 and taken out the same day.* A softmax over the
     sizes of a state with temperature 0.5 drew one action at every step of the actor, and the action taken got
     its penalty only if it was the drawn one, so that not every action of a state is penalised at once
@@ -318,7 +363,8 @@ penalty network reads the stacked channels `[s, s', s - s', s' - s]` directly, w
 its own copy of the game, a penalty between 0 and -1 per transition (a MinAtar point is worth +1; the sigmoid of each
 action's score, as on MiniGrid, so every penalty starts at -0.12), an actor on the
 shaped reward with its own game and replay buffer; no penalty for the first 25% of training, then turns of 10,000
-steps until 75%, with the same training of the penalty network. `s'_a` of every action comes from a copy of the actor's game
+steps until 75%, with the same training of the penalty network (without the supervised pre-training of
+2026-12-21, which only the MiniGrid agent has). `s'_a` of every action comes from a copy of the actor's game
 object (exact, since sticky actions are switched off; about 3 ms per step). The DQN settings are those of the
 MinAtar paper, with the square-root epsilon decay. In a random
 state, the share of actions whose outcome equals `noop`'s is 67% in Breakout, 87% in Freeway, 40% in Asterix, 32%
@@ -452,6 +498,7 @@ Capabilities_In_Reinforcement_Learning/
 │   ├── plot_learned_penalty.py   # The learned penalty over training (stuck, moving and greedily chosen transitions, its loss), penalty maps on the grid; stuck rate and episode length of every agent
 │   ├── plot_game_learned_penalty.py # Atari and MinAtar: return and episode length of every agent, the return of every seed; the penalty network's outputs, shares and loss
 │   ├── plot_penalty_snapshot.py  # MiniGrid and MinAtar: one snapshot from the middle of training, states of one episode drawn on the grid, each with the penalty of every action
+│   ├── plot_network_weights.py   # Learned penalty (MiniGrid): the weights of every layer of the actor, the critic and the penalty network as heat maps, which of their units are inactive, and the penalty network's scores after the pre-training against the end of training
 │   ├── plot_transfer_learning.py # Transfer learning: every agent on a target layout, started from a run on another layout against started from scratch
 │   ├── plot_her.py               # Hindsight experience replay: the agents with and without hindsight goals, or the baseline with several hindsight shares
 │   ├── evaluate_goal_navigation.py   # Navigation test: the trained baseline agents are asked to walk to every free cell of the grid
@@ -553,6 +600,9 @@ python src/plot_comparison.py --env-id MiniGrid-DoorKey-6x6-v0
 # Learned penalty: its curves over training, and the Q-values with the actions the agent takes
 python src/plot_learned_penalty.py --env-id MiniGrid-DoorKey-6x6-v0
 python src/plot_q_values.py --env-id MiniGrid-DoorKey-6x6-v0 --compare ddqn_baseline ddqn_learned_penalty --label-a "Baseline DDQN" --label-b "LP-DDQN (learned penalty)"
+# Learned penalty: the weights of the actor, the critic and the penalty network as heat maps, and their inactive units (two figures per seed).
+# The inputs are grouped by what they stand for: direction, key cell, door cell, goal cell, floor cells (position), wall cells (map); z, z', z - z', z' - z, action
+python src/plot_network_weights.py --env-id MiniGrid-DoorKey-6x6-v0
 
 # Atari (needs requirements_atari.txt): the baseline and the two learned-penalty agents, then their plots
 python src/dqn_atari_learned_penalty.py --env-id ALE/DemonAttack-v5 --agent ddqn_baseline --seed 1 --total-timesteps 100000

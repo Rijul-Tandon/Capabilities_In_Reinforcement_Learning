@@ -1,0 +1,12 @@
+DoorKey 6x6 relu  seed 1: tenths of training 0.74 0.99 1.00 1.00 1.00 1.00 1.00 1.00 1.00 1.00 | first reaches 0.95 at step   28796 | stays >= 0.95 from step   28796 | episodes 9776
+DoorKey 6x6 relu  seed 2: tenths of training 0.29 0.96 1.00 1.00 1.00 1.00 1.00 1.00 1.00 1.00 | first reaches 0.95 at step   36443 | stays >= 0.95 from step   36443 | episodes 8328
+DoorKey 6x6 relu  seed 3: tenths of training 0.46 0.97 1.00 1.00 1.00 1.00 1.00 1.00 1.00 1.00 | first reaches 0.95 at step   34377 | stays >= 0.95 from step   34377 | episodes 9088
+DoorKey 6x6 elu   seed 1: tenths of training 0.50 0.96 1.00 1.00 1.00 1.00 1.00 1.00 1.00 1.00 | first reaches 0.95 at step   36006 | stays >= 0.95 from step   36006 | episodes 9315
+DoorKey 6x6 elu   seed 2: tenths of training 0.16 0.35 0.51 0.97 1.00 1.00 1.00 1.00 1.00 1.00 | first reaches 0.95 at step   74956 | stays >= 0.95 from step   74956 | episodes 7010
+DoorKey 6x6 elu   seed 3: tenths of training 0.22 0.65 0.94 1.00 1.00 1.00 1.00 1.00 1.00 0.99 | first reaches 0.95 at step   55585 | stays >= 0.95 from step  195970 | episodes 8194
+DoorKey 8x8 relu  seed 1: tenths of training 0.70 1.00 1.00 1.00 1.00 1.00 1.00 1.00 1.00 1.00 | first reaches 0.95 at step   61020 | stays >= 0.95 from step   61020 | episodes 16599
+DoorKey 8x8 relu  seed 2: tenths of training 0.30 0.98 1.00 1.00 1.00 1.00 1.00 1.00 1.00 1.00 | first reaches 0.95 at step   76056 | stays >= 0.95 from step   76056 | episodes 15405
+DoorKey 8x8 relu  seed 3: tenths of training 0.39 0.97 1.00 1.00 1.00 1.00 1.00 1.00 1.00 1.00 | first reaches 0.95 at step   78408 | stays >= 0.95 from step   78408 | episodes 19136
+DoorKey 8x8 elu   seed 1: tenths of training 0.55 1.00 1.00 1.00 1.00 1.00 1.00 1.00 1.00 1.00 | first reaches 0.95 at step   67430 | stays >= 0.95 from step   67430 | episodes 16350
+DoorKey 8x8 elu   seed 2: tenths of training 0.11 0.35 0.92 1.00 1.00 1.00 1.00 1.00 1.00 1.00 | first reaches 0.95 at step  141972 | stays >= 0.95 from step  141972 | episodes 14196
+DoorKey 8x8 elu   seed 3: tenths of training 0.19 0.73 1.00 1.00 1.00 1.00 1.00 1.00 1.00 1.00 | first reaches 0.95 at step  112023 | stays >= 0.95 from step  112023 | episodes 18817

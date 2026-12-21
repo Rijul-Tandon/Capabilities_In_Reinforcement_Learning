@@ -1,0 +1,123 @@
+=== ELU, learned-penalty agent, DoorKey 6x6, seed 1 (one line per 5,000 steps)
+      0 warm-up     goal  0.33 ( 15 ep) | actor maxQ   0.077 meanQ   0.034 | critic goal  0.08 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+   5000 warm-up     goal  0.27 ( 15 ep) | actor maxQ   0.291 meanQ   0.057 | critic goal  0.15 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+  10000 warm-up     goal  0.39 ( 18 ep) | actor maxQ   0.690 meanQ   0.116 | critic goal  0.15 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+  15000 warm-up     goal  0.87 ( 23 ep) | actor maxQ   0.883 meanQ   0.273 | critic goal  0.18 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+  20000 warm-up     goal  0.91 ( 22 ep) | actor maxQ   0.915 meanQ   0.398 | critic goal  0.32 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+  25000 warm-up     goal  0.96 ( 27 ep) | actor maxQ   0.886 meanQ   0.396 | critic goal  0.48 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+  30000 warm-up     goal  1.00 ( 40 ep) | actor maxQ   0.921 meanQ   0.428 | critic goal  0.70 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+  35000 warm-up     goal  1.00 ( 46 ep) | actor maxQ   0.969 meanQ   0.584 | critic goal  0.92 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+  40000 warm-up     goal  1.00 ( 65 ep) | actor maxQ   1.000 meanQ   0.631 | critic goal  0.98 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+  45000 warm-up     goal  1.00 ( 72 ep) | actor maxQ   1.004 meanQ   0.648 | critic goal  1.00 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+  50000 penalty net goal  1.00 (100 ep) | actor maxQ   1.013 meanQ   0.677 | critic goal  1.00 | penalty size: greedy 0.064 stuck 0.434 move 0.242 | reward penalty per step -0.095
+  55000 actor       goal  0.98 ( 57 ep) | actor maxQ   0.337 meanQ  -1.027 | critic goal  1.00 | penalty size: greedy 0.121 stuck 0.852 move 0.363 | reward penalty per step -0.453
+  60000 penalty net goal  1.00 ( 77 ep) | actor maxQ   0.965 meanQ  -0.702 | critic goal  1.00 | penalty size: greedy 0.023 stuck 0.651 move 0.343 | reward penalty per step -0.452
+  65000 actor       goal  1.00 (119 ep) | actor maxQ   1.145 meanQ  -0.161 | critic goal  1.00 | penalty size: greedy 0.003 stuck 0.635 move 0.294 | reward penalty per step -0.418
+  70000 penalty net goal  1.00 (100 ep) | actor maxQ   1.076 meanQ   0.270 | critic goal  1.00 | penalty size: greedy 0.001 stuck 0.650 move 0.282 | reward penalty per step -0.396
+  75000 actor       goal  1.00 (142 ep) | actor maxQ   1.019 meanQ   0.254 | critic goal  1.00 | penalty size: greedy 0.000 stuck 0.604 move 0.253 | reward penalty per step -0.358
+  80000 penalty net goal  1.00 (191 ep) | actor maxQ   0.981 meanQ   0.235 | critic goal  1.00 | penalty size: greedy 0.000 stuck 0.714 move 0.192 | reward penalty per step -0.324
+  85000 actor       goal  1.00 (193 ep) | actor maxQ   0.989 meanQ   0.380 | critic goal  1.00 | penalty size: greedy 0.000 stuck 0.591 move 0.173 | reward penalty per step -0.263
+  90000 penalty net goal  1.00 (254 ep) | actor maxQ   1.011 meanQ   0.265 | critic goal  1.00 | penalty size: greedy 0.000 stuck 0.627 move 0.128 | reward penalty per step -0.230
+  95000 actor       goal  1.00 (246 ep) | actor maxQ   1.012 meanQ   0.472 | critic goal  1.00 | penalty size: greedy 0.014 stuck 0.589 move 0.089 | reward penalty per step -0.151
+ 100000 penalty net goal  1.00 (378 ep) | actor maxQ   0.980 meanQ   0.541 | critic goal  1.00 | penalty size: greedy 0.000 stuck 0.242 move 0.013 | reward penalty per step -0.018
+ 105000 actor       goal  1.00 (206 ep) | actor maxQ   1.001 meanQ   0.684 | critic goal  1.00 | penalty size: greedy 0.001 stuck 0.143 move 0.003 | reward penalty per step -0.003
+ 110000 penalty net goal  1.00 (380 ep) | actor maxQ   1.007 meanQ   0.745 | critic goal  1.00 | penalty size: greedy 0.006 stuck 0.015 move 0.006 | reward penalty per step -0.000
+ 115000 actor       goal  1.00 (316 ep) | actor maxQ   1.012 meanQ   0.563 | critic goal  1.00 | penalty size: greedy 0.024 stuck 0.093 move 0.009 | reward penalty per step -0.030
+ 120000 penalty net goal  0.99 (319 ep) | actor maxQ   0.997 meanQ   0.713 | critic goal  1.00 | penalty size: greedy 0.141 stuck 0.486 move 0.007 | reward penalty per step -0.149
+ 125000 actor       goal  1.00 (345 ep) | actor maxQ   1.016 meanQ   0.534 | critic goal  1.00 | penalty size: greedy 0.113 stuck 0.954 move 0.007 | reward penalty per step -0.121
+ 130000 penalty net goal  0.99 (327 ep) | actor maxQ   0.990 meanQ   0.607 | critic goal  1.00 | penalty size: greedy 0.029 stuck 0.998 move 0.005 | reward penalty per step -0.036
+ 135000 actor       goal  1.00 (382 ep) | actor maxQ   0.996 meanQ   0.723 | critic goal  1.00 | penalty size: greedy 0.113 stuck 1.000 move 0.004 | reward penalty per step -0.118
+ 140000 penalty net goal  0.99 (328 ep) | actor maxQ   0.998 meanQ   0.737 | critic goal  1.00 | penalty size: greedy 0.140 stuck 0.999 move 0.004 | reward penalty per step -0.147
+ 145000 actor       goal  1.00 (377 ep) | actor maxQ   1.001 meanQ   0.718 | critic goal  1.00 | penalty size: greedy 0.007 stuck 0.996 move 0.004 | reward penalty per step -0.014
+ 150000 actor alone goal  1.00 (372 ep) | actor maxQ   1.005 meanQ   0.721 | critic goal  0.96 | penalty size: greedy 0.022 stuck 0.995 move 0.006 | reward penalty per step -0.030
+ 155000 actor alone goal  1.00 (380 ep) | actor maxQ   1.005 meanQ   0.729 | critic goal  1.00 | penalty size: greedy 0.001 stuck 0.995 move 0.004 | reward penalty per step -0.010
+ 160000 actor alone goal  1.00 (381 ep) | actor maxQ   1.001 meanQ   0.736 | critic goal  1.00 | penalty size: greedy 0.001 stuck 0.992 move 0.004 | reward penalty per step -0.007
+ 165000 actor alone goal  1.00 (380 ep) | actor maxQ   0.995 meanQ   0.731 | critic goal  1.00 | penalty size: greedy 0.000 stuck 0.990 move 0.004 | reward penalty per step -0.009
+ 170000 actor alone goal  1.00 (373 ep) | actor maxQ   1.000 meanQ   0.733 | critic goal  1.00 | penalty size: greedy 0.019 stuck 0.988 move 0.006 | reward penalty per step -0.027
+ 175000 actor alone goal  1.00 (316 ep) | actor maxQ   1.001 meanQ   0.727 | critic goal  1.00 | penalty size: greedy 0.015 stuck 0.793 move 0.005 | reward penalty per step -0.021
+ 180000 actor alone goal  1.00 (233 ep) | actor maxQ   0.993 meanQ   0.692 | critic goal  1.00 | penalty size: greedy 0.051 stuck 0.170 move 0.006 | reward penalty per step -0.060
+ 185000 actor alone goal  1.00 (313 ep) | actor maxQ   1.005 meanQ   0.689 | critic goal  1.00 | penalty size: greedy 0.000 stuck 0.044 move 0.005 | reward penalty per step -0.009
+ 190000 actor alone goal  1.00 (287 ep) | actor maxQ   0.994 meanQ   0.688 | critic goal  1.00 | penalty size: greedy 0.001 stuck 0.016 move 0.005 | reward penalty per step -0.007
+ 195000 actor alone goal  1.00 (263 ep) | actor maxQ   1.004 meanQ   0.670 | critic goal  1.00 | penalty size: greedy 0.029 stuck 0.067 move 0.010 | reward penalty per step -0.035
+=== ELU, learned-penalty agent, DoorKey 6x6, seed 2 (one line per 5,000 steps)
+      0 warm-up     goal  0.14 ( 14 ep) | actor maxQ  -0.001 meanQ  -0.014 | critic goal  0.02 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+   5000 warm-up     goal  0.13 ( 15 ep) | actor maxQ   0.037 meanQ   0.007 | critic goal  0.05 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+  10000 warm-up     goal  0.14 ( 14 ep) | actor maxQ   0.193 meanQ  -0.005 | critic goal  0.03 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+  15000 warm-up     goal  0.38 ( 16 ep) | actor maxQ   0.358 meanQ   0.035 | critic goal  0.05 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+  20000 warm-up     goal  0.38 ( 16 ep) | actor maxQ   0.733 meanQ   0.077 | critic goal  0.06 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+  25000 warm-up     goal  0.31 ( 16 ep) | actor maxQ   0.798 meanQ   0.148 | critic goal  0.08 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+  30000 warm-up     goal  0.29 ( 14 ep) | actor maxQ   0.883 meanQ   0.206 | critic goal  0.09 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+  35000 warm-up     goal  0.21 ( 14 ep) | actor maxQ   0.781 meanQ   0.245 | critic goal  0.11 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+  40000 warm-up     goal  0.58 ( 19 ep) | actor maxQ   0.695 meanQ   0.204 | critic goal  0.18 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+  45000 warm-up     goal  0.58 ( 19 ep) | actor maxQ   0.855 meanQ   0.190 | critic goal  0.23 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+  50000 penalty net goal  0.14 ( 14 ep) | actor maxQ   0.959 meanQ   0.185 | critic goal  0.33 | penalty size: greedy 0.169 stuck 0.348 move 0.224 | reward penalty per step -0.095
+  55000 actor       goal  0.07 ( 14 ep) | actor maxQ   0.413 meanQ  -0.376 | critic goal  0.42 | penalty size: greedy 0.129 stuck 0.407 move 0.333 | reward penalty per step -0.298
+  60000 penalty net goal  0.00 ( 14 ep) | actor maxQ   0.353 meanQ  -0.309 | critic goal  0.47 | penalty size: greedy 0.442 stuck 0.768 move 0.405 | reward penalty per step -0.332
+  65000 actor       goal  0.07 ( 15 ep) | actor maxQ  -0.197 meanQ  -2.083 | critic goal  0.54 | penalty size: greedy 0.414 stuck 0.689 move 0.444 | reward penalty per step -0.448
+  70000 penalty net goal  0.20 ( 15 ep) | actor maxQ  -0.126 meanQ  -1.971 | critic goal  0.67 | penalty size: greedy 0.120 stuck 0.381 move 0.411 | reward penalty per step -0.401
+  75000 actor       goal  0.07 ( 14 ep) | actor maxQ  -0.254 meanQ  -2.224 | critic goal  0.75 | penalty size: greedy 0.215 stuck 0.435 move 0.315 | reward penalty per step -0.334
+  80000 penalty net goal  0.14 ( 14 ep) | actor maxQ   0.400 meanQ  -1.346 | critic goal  0.95 | penalty size: greedy 0.269 stuck 0.416 move 0.331 | reward penalty per step -0.199
+  85000 actor       goal  0.00 ( 14 ep) | actor maxQ  -2.494 meanQ  -4.011 | critic goal  1.00 | penalty size: greedy 0.566 stuck 0.791 move 0.549 | reward penalty per step -0.548
+  90000 penalty net goal  0.00 ( 14 ep) | actor maxQ  -3.010 meanQ  -6.312 | critic goal  1.00 | penalty size: greedy 0.489 stuck 0.717 move 0.562 | reward penalty per step -0.573
+  95000 actor       goal  0.00 ( 14 ep) | actor maxQ  -1.441 meanQ  -6.813 | critic goal  1.00 | penalty size: greedy 0.405 stuck 0.694 move 0.412 | reward penalty per step -0.454
+ 100000 penalty net goal  0.00 ( 14 ep) | actor maxQ   0.259 meanQ  -4.862 | critic goal  1.00 | penalty size: greedy 0.059 stuck 0.038 move 0.415 | reward penalty per step -0.038
+ 105000 actor       goal  0.00 ( 14 ep) | actor maxQ   0.222 meanQ  -1.735 | critic goal  1.00 | penalty size: greedy 0.104 stuck 0.090 move 0.426 | reward penalty per step -0.107
+ 110000 penalty net goal  0.00 ( 14 ep) | actor maxQ  -0.043 meanQ  -0.804 | critic goal  1.00 | penalty size: greedy 0.010 stuck 0.000 move 0.369 | reward penalty per step -0.014
+ 115000 actor       goal  0.00 ( 13 ep) | actor maxQ   0.075 meanQ  -0.284 | critic goal  1.00 | penalty size: greedy 0.043 stuck 0.015 move 0.362 | reward penalty per step -0.047
+ 120000 penalty net goal  0.00 ( 14 ep) | actor maxQ   0.034 meanQ  -0.349 | critic goal  0.99 | penalty size: greedy 0.368 stuck 0.336 move 0.467 | reward penalty per step -0.043
+ 125000 actor       goal  0.00 ( 14 ep) | actor maxQ  -5.683 meanQ  -6.031 | critic goal  1.00 | penalty size: greedy 1.000 stuck 1.000 move 0.799 | reward penalty per step -0.803
+ 130000 penalty net goal  0.00 ( 14 ep) | actor maxQ -10.783 meanQ -11.524 | critic goal  1.00 | penalty size: greedy 1.000 stuck 1.000 move 1.000 | reward penalty per step -1.000
+ 135000 actor       goal  0.00 ( 14 ep) | actor maxQ -13.869 meanQ -14.257 | critic goal  1.00 | penalty size: greedy 1.000 stuck 1.000 move 1.000 | reward penalty per step -1.000
+ 140000 penalty net goal  0.00 ( 14 ep) | actor maxQ -16.749 meanQ -17.073 | critic goal  1.00 | penalty size: greedy 1.000 stuck 1.000 move 1.000 | reward penalty per step -1.000
+ 145000 actor       goal  0.00 ( 14 ep) | actor maxQ -17.617 meanQ -17.796 | critic goal  1.00 | penalty size: greedy 1.000 stuck 1.000 move 1.000 | reward penalty per step -1.000
+ 150000 actor alone goal  0.00 ( 14 ep) | actor maxQ -19.082 meanQ -19.155 | critic goal  1.00 | penalty size: greedy 1.000 stuck 1.000 move 1.000 | reward penalty per step -1.000
+ 155000 actor alone goal  0.00 ( 14 ep) | actor maxQ -19.500 meanQ -19.652 | critic goal  1.00 | penalty size: greedy 1.000 stuck 1.000 move 1.000 | reward penalty per step -1.000
+ 160000 actor alone goal  0.00 ( 13 ep) | actor maxQ -19.693 meanQ -19.825 | critic goal  1.00 | penalty size: greedy 1.000 stuck 1.000 move 1.000 | reward penalty per step -1.000
+ 165000 actor alone goal  0.00 ( 14 ep) | actor maxQ -19.695 meanQ -19.834 | critic goal  1.00 | penalty size: greedy 1.000 stuck 1.000 move 1.000 | reward penalty per step -1.000
+ 170000 actor alone goal  0.00 ( 14 ep) | actor maxQ -19.746 meanQ -19.863 | critic goal  0.98 | penalty size: greedy 1.000 stuck 1.000 move 1.000 | reward penalty per step -1.000
+ 175000 actor alone goal  0.00 ( 14 ep) | actor maxQ -19.706 meanQ -19.829 | critic goal  1.00 | penalty size: greedy 1.000 stuck 1.000 move 1.000 | reward penalty per step -1.000
+ 180000 actor alone goal  0.00 ( 14 ep) | actor maxQ -19.444 meanQ -19.927 | critic goal  1.00 | penalty size: greedy 1.000 stuck 1.000 move 1.000 | reward penalty per step -1.000
+ 185000 actor alone goal  0.00 ( 14 ep) | actor maxQ -19.579 meanQ -19.927 | critic goal  1.00 | penalty size: greedy 1.000 stuck 1.000 move 1.000 | reward penalty per step -1.000
+ 190000 actor alone goal  0.00 ( 14 ep) | actor maxQ -19.594 meanQ -19.909 | critic goal  1.00 | penalty size: greedy 1.000 stuck 1.000 move 1.000 | reward penalty per step -1.000
+ 195000 actor alone goal  0.00 ( 14 ep) | actor maxQ -19.758 meanQ -19.972 | critic goal  1.00 | penalty size: greedy 1.000 stuck 1.000 move 1.000 | reward penalty per step -1.000
+=== ELU, learned-penalty agent, DoorKey 6x6, seed 3 (one line per 5,000 steps)
+      0 warm-up     goal  0.27 ( 15 ep) | actor maxQ  -0.019 meanQ  -0.064 | critic goal  0.19 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+   5000 warm-up     goal  0.25 ( 16 ep) | actor maxQ   0.169 meanQ  -0.193 | critic goal  0.17 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+  10000 warm-up     goal  0.07 ( 14 ep) | actor maxQ   0.680 meanQ   0.080 | critic goal  0.20 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+  15000 warm-up     goal  0.61 ( 18 ep) | actor maxQ   0.855 meanQ   0.198 | critic goal  0.23 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+  20000 warm-up     goal  0.75 ( 20 ep) | actor maxQ   0.861 meanQ   0.340 | critic goal  0.31 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+  25000 warm-up     goal  0.85 ( 20 ep) | actor maxQ   0.875 meanQ   0.361 | critic goal  0.39 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+  30000 warm-up     goal  0.70 ( 20 ep) | actor maxQ   0.885 meanQ   0.347 | critic goal  0.53 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+  35000 warm-up     goal  0.88 ( 25 ep) | actor maxQ   0.884 meanQ   0.381 | critic goal  0.70 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+  40000 warm-up     goal  0.88 ( 25 ep) | actor maxQ   0.950 meanQ   0.420 | critic goal  0.82 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+  45000 warm-up     goal  0.92 ( 38 ep) | actor maxQ   0.965 meanQ   0.481 | critic goal  0.85 | penalty size: greedy 0.119 stuck 0.119 move 0.119 | reward penalty per step  0.000
+  50000 penalty net goal  0.94 ( 48 ep) | actor maxQ   0.989 meanQ   0.450 | critic goal  0.88 | penalty size: greedy 0.122 stuck 0.396 move 0.277 | reward penalty per step -0.095
+  55000 actor       goal  0.89 ( 36 ep) | actor maxQ   0.017 meanQ  -1.110 | critic goal  0.97 | penalty size: greedy 0.182 stuck 0.565 move 0.423 | reward penalty per step -0.418
+  60000 penalty net goal  0.88 ( 42 ep) | actor maxQ   0.864 meanQ  -1.593 | critic goal  0.98 | penalty size: greedy 0.208 stuck 0.706 move 0.362 | reward penalty per step -0.422
+  65000 actor       goal  0.91 ( 55 ep) | actor maxQ   0.934 meanQ  -1.168 | critic goal  1.00 | penalty size: greedy 0.189 stuck 0.508 move 0.383 | reward penalty per step -0.380
+  70000 penalty net goal  0.98 ( 86 ep) | actor maxQ   1.051 meanQ  -0.274 | critic goal  1.00 | penalty size: greedy 0.176 stuck 0.659 move 0.341 | reward penalty per step -0.336
+  75000 actor       goal  0.99 (122 ep) | actor maxQ   1.129 meanQ  -0.734 | critic goal  1.00 | penalty size: greedy 0.246 stuck 0.843 move 0.336 | reward penalty per step -0.438
+  80000 penalty net goal  0.99 (146 ep) | actor maxQ   0.935 meanQ  -0.322 | critic goal  1.00 | penalty size: greedy 0.133 stuck 0.795 move 0.296 | reward penalty per step -0.414
+  85000 actor       goal  0.99 (160 ep) | actor maxQ   1.292 meanQ  -0.057 | critic goal  1.00 | penalty size: greedy 0.112 stuck 0.686 move 0.264 | reward penalty per step -0.354
+  90000 penalty net goal  1.00 (205 ep) | actor maxQ   1.008 meanQ  -0.300 | critic goal  1.00 | penalty size: greedy 0.074 stuck 0.576 move 0.215 | reward penalty per step -0.288
+  95000 actor       goal  1.00 (258 ep) | actor maxQ   1.014 meanQ   0.117 | critic goal  1.00 | penalty size: greedy 0.080 stuck 0.648 move 0.153 | reward penalty per step -0.223
+ 100000 penalty net goal  1.00 (348 ep) | actor maxQ   1.028 meanQ   0.076 | critic goal  1.00 | penalty size: greedy 0.070 stuck 0.539 move 0.081 | reward penalty per step -0.089
+ 105000 actor       goal  1.00 (355 ep) | actor maxQ   1.006 meanQ   0.380 | critic goal  1.00 | penalty size: greedy 0.072 stuck 0.529 move 0.074 | reward penalty per step -0.075
+ 110000 penalty net goal  1.00 (303 ep) | actor maxQ   1.003 meanQ   0.384 | critic goal  1.00 | penalty size: greedy 0.070 stuck 0.329 move 0.082 | reward penalty per step -0.071
+ 115000 actor       goal  1.00 (353 ep) | actor maxQ   0.998 meanQ   0.439 | critic goal  1.00 | penalty size: greedy 0.071 stuck 0.142 move 0.078 | reward penalty per step -0.080
+ 120000 penalty net goal  0.99 (303 ep) | actor maxQ   1.014 meanQ   0.449 | critic goal  1.00 | penalty size: greedy 0.207 stuck 0.454 move 0.076 | reward penalty per step -0.213
+ 125000 actor       goal  1.00 (341 ep) | actor maxQ   1.000 meanQ   0.419 | critic goal  1.00 | penalty size: greedy 0.093 stuck 0.814 move 0.078 | reward penalty per step -0.101
+ 130000 penalty net goal  1.00 (329 ep) | actor maxQ   0.954 meanQ   0.199 | critic goal  1.00 | penalty size: greedy 0.144 stuck 0.986 move 0.081 | reward penalty per step -0.149
+ 135000 actor       goal  1.00 (354 ep) | actor maxQ   0.995 meanQ   0.379 | critic goal  1.00 | penalty size: greedy 0.071 stuck 0.997 move 0.074 | reward penalty per step -0.077
+ 140000 penalty net goal  1.00 (354 ep) | actor maxQ   1.005 meanQ   0.368 | critic goal  0.99 | penalty size: greedy 0.072 stuck 0.994 move 0.075 | reward penalty per step -0.078
+ 145000 actor       goal  0.89 ( 72 ep) | actor maxQ   1.069 meanQ   0.140 | critic goal  1.00 | penalty size: greedy 0.037 stuck 0.356 move 0.082 | reward penalty per step -0.042
+ 150000 actor alone goal  0.44 ( 18 ep) | actor maxQ   0.966 meanQ   0.043 | critic goal  1.00 | penalty size: greedy 0.000 stuck 0.000 move 0.095 | reward penalty per step -0.004
+ 155000 actor alone goal  0.44 ( 16 ep) | actor maxQ   0.963 meanQ   0.024 | critic goal  1.00 | penalty size: greedy 0.000 stuck 0.000 move 0.111 | reward penalty per step -0.007
+ 160000 actor alone goal  0.20 ( 15 ep) | actor maxQ   0.944 meanQ  -0.007 | critic goal  1.00 | penalty size: greedy 0.008 stuck 0.008 move 0.127 | reward penalty per step -0.013
+ 165000 actor alone goal  0.55 ( 20 ep) | actor maxQ   0.868 meanQ  -0.054 | critic goal  1.00 | penalty size: greedy 0.000 stuck 0.000 move 0.140 | reward penalty per step -0.006
+ 170000 actor alone goal  0.20 ( 15 ep) | actor maxQ   0.949 meanQ   0.010 | critic goal  1.00 | penalty size: greedy 0.000 stuck 0.000 move 0.149 | reward penalty per step -0.004
+ 175000 actor alone goal  0.14 ( 14 ep) | actor maxQ   0.921 meanQ   0.061 | critic goal  1.00 | penalty size: greedy 0.000 stuck 0.000 move 0.161 | reward penalty per step -0.004
+ 180000 actor alone goal  0.20 ( 15 ep) | actor maxQ   0.711 meanQ   0.022 | critic goal  1.00 | penalty size: greedy 0.000 stuck 0.000 move 0.172 | reward penalty per step -0.005
+ 185000 actor alone goal  0.20 ( 15 ep) | actor maxQ   0.691 meanQ   0.014 | critic goal  1.00 | penalty size: greedy 0.000 stuck 0.000 move 0.175 | reward penalty per step -0.003
+ 190000 actor alone goal  0.13 ( 15 ep) | actor maxQ   0.619 meanQ  -0.028 | critic goal  1.00 | penalty size: greedy 0.000 stuck 0.000 move 0.178 | reward penalty per step -0.004
+ 195000 actor alone goal  0.47 ( 17 ep) | actor maxQ   0.573 meanQ   0.103 | critic goal  0.99 | penalty size: greedy 0.000 stuck 0.000 move 0.180 | reward penalty per step -0.005

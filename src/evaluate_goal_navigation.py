@@ -40,8 +40,10 @@ def evaluate_run(run_dir, config):
     env = make_env(config["env_id"], seed, config["action_set"], config["max_steps"])
     env.reset(seed=seed)                    # the layout the run was trained on (--fixed-layout)
     grid_env = env.unwrapped
-    q_net = QNetwork(env.observation_space.shape[0], env.action_space.n, HIDDEN_SIZE)
-    q_net.load_state_dict(torch.load(run_dir / "q_net.pt", map_location="cpu"))
+    saved_weights = torch.load(run_dir / "q_net.pt", map_location="cpu")
+    # a run on a large grid has one more hidden layer (dqn_common.parse_args): its weights are then in the saved file
+    q_net = QNetwork(env.observation_space.shape[0], env.action_space.n, HIDDEN_SIZE, "extra_layer.0.weight" in saved_weights)
+    q_net.load_state_dict(saved_weights)
 
     # ---- the layout: start cell, real goal, the door's column, and every cell a goal can be put in ----
     start_cell = (int(grid_env.agent_pos[0]), int(grid_env.agent_pos[1]))

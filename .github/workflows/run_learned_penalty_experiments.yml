@@ -6,13 +6,15 @@ name: Run Learned-Penalty Experiments (MiniGrid, 200k Steps)
 #   ddqn_reward_shaping:  the manual penalty PENALTY (-1) is added to the reward whenever the observation does not change
 #   ddqn_learned_penalty: two agents side by side.  A critic is a complete baseline agent in its own copy of the
 #                         environment (own actions, own replay buffer, original reward).  A penalty network reads a
-#                         transition as [s, s', s - s', s' - s] with its action and gives it a score; the penalty of
+#                         transition s -> s' (the latents of s and s' and their difference) with its action and gives it a score; the penalty of
 #                         the action is -1 times the sigmoid of that score (each action on its own: in a state all
 #                         actions can be free, or all penalised; every penalty starts at -0.12).  An actor, the agent
 #                         that is evaluated, is trained on the reward plus that penalty from its own replay buffer.
-#                         No penalty for the first 25 % of training; then the penalty network (it maximises the
-#                         critic's value of the actions the actor takes under its penalties) and the actor train in
-#                         turns until 75 %.  One run takes twice the environment steps of a baseline run.
+#                         No penalty for the first 25 % of training; at its end the penalty network is pre-trained
+#                         with supervised labels (size 1 where the action changed nothing, 0 elsewhere); then the
+#                         penalty network (it maximises the critic's value of the actions the actor takes under its
+#                         penalties) and the actor train in turns until 75 %.  One run takes twice the environment
+#                         steps of a baseline run.
 # Epsilon decays as a square root of the remaining decay time (higher than the straight line all the way).
 # PENALTY and the PENALTY_* settings are constants of src/dqn_common.py.
 
@@ -175,6 +177,10 @@ jobs:
             # One snapshot from the middle of training, lowest seed: states of one episode drawn on the grid, each
             # with the penalty of every action in it
             python src/plot_penalty_snapshot.py --env-id $env --plots-dir "${PLOTS_DIR}/learned_penalty"
+            # The weights of every layer of the actor, the critic and the penalty network as heat maps, which of their
+            # units are inactive, and the penalty network's scores after its pre-training against the end of training
+            # (two figures per seed).  A failure of this plot does not stop the step: the plots above are kept.
+            python src/plot_network_weights.py --env-id $env --plots-dir "${PLOTS_DIR}/network_weights" || echo "plot_network_weights.py failed for $env"
           done
 
       - name: Commit and Push Plots

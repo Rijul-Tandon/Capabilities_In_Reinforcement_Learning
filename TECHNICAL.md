@@ -39,7 +39,7 @@ penalty comes from:
 |---|---|---|
 | none | Double DQN baseline | `src/ddqn_baseline.py` |
 | a fixed rule: the observation did not change | reward-shaped Double DQN | `src/ddqn_reward_shaping.py` |
-| a second network that reads the transition $[s, s', s - s', s' - s]$ with its action and gives it a penalty between 0 and $-1$, trained to raise the value a critic (a baseline agent on the original reward) gives to the agent's choices | learned-penalty Double DQN | `src/ddqn_learned_penalty.py` |
+| a second network that reads the transition $s \to s'$ with its action and gives it a penalty between 0 and $-1$, trained to raise the value a critic (a baseline agent on the original reward) gives to the agent's choices | learned-penalty Double DQN | `src/ddqn_learned_penalty.py` |
 | a VQ-VAE: the discrete code of the state did not change | VQ-VAE "masked" agents | `src/dqn_vqvae_masked.py`, `src/dqn_atari_vqvae_masked.py` |
 
 ---
@@ -255,8 +255,51 @@ The plots split DoorKey into three stages, because the right action in a cell de
 **Network** (`QNetwork`): a multilayer perceptron
 
 ```
-observation (112 / 196 / 304) -> Linear(256) -> ReLU -> Linear(256) -> ReLU -> Linear(number of actions)
+observation (112 / 196 / 304) -> Linear(64) -> ReLU -> Linear(256) -> ReLU -> Linear(number of actions)
+                                 latent                hidden layer
+
+grids with a side above 10, one more hidden layer:
+... -> Linear(256) -> ReLU -> Linear(256) -> LayerNorm -> ReLU -> Linear(number of actions)
 ```
+
+- **Latent** (`state_encoder`, `LATENT_SIZE` $= 64$). Most values of an observation are the same in every state of a
+  layout (walls, empty cells). The first layer has far fewer units than the observation has values (1,204 on 20x20,
+  7,504 on 50x50), so it has to keep what tells the states apart: a compact representation of the state.
+- **Hidden layer** (`hidden_layer`, `HIDDEN_SIZE` $= 256$).
+- **Extra layer** (`extra_layer`, only where `parse_args` sets `extra_hidden_layer`: grids with a side above 10). One
+  more layer of 256 units with layer normalisation before its ReLU. Until 2026-12-21 its output was added to its
+  input (a skip connection); that was taken out, and no network of the project has a skip connection now. The
+  extra layer without it has not been trained locally.
+- Until 2026-12-19 the network was `Linear(256) -> ReLU -> Linear(256) -> ReLU -> Linear(number of actions)`. A
+  Q-network saved before that date has other layer names and cannot be loaded by the current scripts.
+
+Local check of the new layers on the fixed layout, seeds 1 to 3, nothing else changed
+(`plots/latent_64_check_20261219/`). A unit counts as active if its input is above 0 in at least one state of the
+layout. The extra layer is used by the trainer only above 10x10; for the check it was switched on by hand on 8x8,
+with the skip connection it had at that date.
+
+| | 256 → 256 (before) | 64 → 256 | 64 → 256 → + 256 |
+|---|---|---|---|
+| Baseline, DoorKey 6x6: goal rate in the last quarter | 100% | 100% | not run |
+| Baseline, DoorKey 6x6: step at which the goal rate first reaches 95% | 29k, 36k, 34k | 28k, 38k, 34k | not run |
+| Baseline, DoorKey 8x8: goal rate in the last quarter | 100% | 100% | 99.6 to 99.8% |
+| Baseline, DoorKey 8x8: step at which the goal rate first reaches 95% | 61k, 76k, 78k | 57k, 87k, 83k | 61k, 89k, 76k |
+| Baseline, DoorKey 8x8: steps per episode in the last quarter | 19.6, 20.6, 16.6 | 19.4, 20.4, 16.5 | 22.2, 25.0, 18.6 |
+| Baseline, DoorKey 8x8: active units of the first layer | 66 to 95 of 256 | 21 to 28 of 64 | 13 to 16 of 64 |
+| Baseline, DoorKey 8x8: active units of the second layer | 82 to 102 of 256 | 154 to 184 of 256 | 133 to 150 of 256 (extra layer: 217 to 231) |
+| Learned-penalty actor, DoorKey 6x6: goal rate in the last quarter | 100%, 100%, 100% | 100%, 100%, 99.9% | not run |
+| Learned-penalty actor, DoorKey 6x6: steps per episode in the last quarter | 13.2, 15.5, 14.2 | 13.2, 16.1, 14.4 | not run |
+| Learned penalty, DoorKey 6x6: penalty size of steps that change nothing | 0.99, 0.42, 0.76 | 1.00, 0.08, 0.93 | not run |
+| Learned penalty, DoorKey 6x6: penalty size of steps that change the state | 0.004, 0.005, 0.003 | 0.004, 0.003, 0.080 | not run |
+| DoorKey 20x20: time per step of the baseline | 7.5 ms | not run | 6.3 ms |
+| DoorKey 20x20: time per step in the penalty network's turn | 47.0 ms | not run | 20.2 ms |
+
+On these small grids the 64-unit first layer learns as well as the two layers of 256 units, and more units of the
+layer behind it stay active. Fewer latent units stay active on the larger grid (38 to 42 of 64 on DoorKey 6x6, 21 to
+28 on 8x8). The extra layer ended slightly worse on 8x8: the goal rate dips after it is learned, and the episodes
+are 12 to 21% longer. A variant with layer normalisation after the first two layers as well (not in the code) kept
+30 to 50 latent units active on 8x8 and reached 95% at 64k, 89k and 91k steps, with a final goal rate of 99.7 to
+100%. Whether the new layers help on the large grids has not been run locally (2,000,000 steps per run).
 
 **Fixed hyperparameters of the DQN agents:**
 
@@ -292,6 +335,31 @@ layout, one setting changed at a time (goal rate in the last quarter of training
 With 0.0003 the baseline also reached 100% on DoorKey 10x10 seeds 2 and 3, 8x8 seed 1 and 6x6 seeds 1 and 2, and the
 reward-shaped agent on DoorKey 6x6 (seed 1), 8x8 (seeds 1 and 2) and 10x10 (seed 1). Every plot committed before
 2026-12-09 was made with 0.00171.
+
+**ELU units, tried on 2026-12-19 and taken out the same day.** With the two hidden layers of 256 units of that date,
+ELU (ELU(x) = x above 0 and exp(x) - 1 below, so a unit whose input is negative for every state still has a
+gradient) replaced ReLU in `QNetwork`. Local check on the fixed layout, seeds 1 to 3, nothing else changed
+(`plots/elu_check_20261219/`). A unit counts as active if its input is above 0 in at least one state of the layout
+(192 states on DoorKey 6x6, 432 on 8x8):
+
+| | ReLU | ELU |
+|---|---|---|
+| Active first-layer units of 256, baseline, DoorKey 6x6 | 132 to 142 | 236 to 241 |
+| Active first-layer units of 256, baseline, DoorKey 8x8 | 66 to 95 | 244 to 247 |
+| Active second-layer units of 256, baseline, DoorKey 6x6 / 8x8 | 104 to 116 / 82 to 102 | 216 to 240 / 242 to 250 |
+| The same first-layer count before any training | 180 to 194 | 180 to 194 |
+| Baseline, goal rate in the last quarter, DoorKey 6x6 / 8x8 | 100% / 100% | 99.8 to 99.9% / 100% |
+| Baseline, step at which the goal rate first reaches 95%, DoorKey 6x6 | 29k, 36k, 34k | 36k, 75k, 56k |
+| Baseline, step at which the goal rate first reaches 95%, DoorKey 8x8 | 61k, 76k, 78k | 67k, 142k, 112k |
+| Learned-penalty actor, goal rate in the last quarter, DoorKey 6x6 | 100%, 100%, 100% | 100%, 0%, 31% |
+
+ELU kept almost every unit active (with ReLU training switches off units that were active at the start), but it did
+not help learning: the baseline reached the goal later in all six pairs of runs, and the learned-penalty agent
+failed on two of three seeds. On seed 2 neither agent had learned the task when the warm-up ended (critic at 23 to
+33% goal rate); the first turn of the penalty network took the actor from 58% to 14%, and the penalties ended at 1
+for every action. On seed 3 the actor was at 100% until the last turn of the penalty network, which left a penalty
+of 0.1 to 0.2 on steps that change the state and none on steps that change nothing. Why that last turn went wrong
+is not established, and three seeds are few.
 
 **Settings chosen by the grid size** named in `--env-id` (`parse_args`):
 
@@ -485,22 +553,31 @@ The code is in [`src/dqn_common.py`](src/dqn_common.py): the classes `Transition
 $z_\eta(s, s')$ (any real number):
 
 ```
-[ s, s', s - s', s' - s, one-hot a ] (4 x 112 / 196 / 304, plus the number of actions) -> Linear(256) -> LayerNorm -> ReLU -> Linear(256) -> LayerNorm -> ReLU -> Linear(1) = score
+z  = ReLU(LayerNorm(Linear(64)(s)))        the latent of s  (s: 112 / 196 / 304 values)
+z' = ReLU(LayerNorm(Linear(64)(s')))       the latent of s', from the SAME first layer
+[ z, z', z - z', z' - z, one-hot a ] (4 x 64, plus the number of actions) -> Linear(256) -> LayerNorm -> ReLU -> Linear(1) = score
 ```
 
-- The input (`transition_inputs`) is the two observation vectors of
-  [section 5.1](#51-observation-vector-input-of-the-q-network) and their difference both ways. The difference parts
-  are all zeros exactly when the action changed nothing, which is what the manual penalty tests for; the two
-  observations let the network rate the same change differently depending on where it happens.
+- The two observation vectors of [section 5.1](#51-observation-vector-input-of-the-q-network) go through the same
+  first layer of 64 units, as in the Q-network ([section 6](#6-the-q-network-and-the-training-loop)), and the next
+  layer reads the two latents and their difference both ways. The difference parts are all zeros exactly when the
+  action changed nothing ($s = s'$ gives $z = z'$), which is what the manual penalty tests for; the two latents let
+  the network rate the same change differently depending on where it happens. (Until 2026-12-19 the network read
+  $[s, s', s - s', s' - s]$ directly, with two hidden layers of 256 units and no skip connection.)
 - The action that made the transition is a further input, as a one-hot vector (`scores_of_all_actions`). $s'$
   already follows from $s$ and the action here, so the action is new information only where several actions lead to
   the same $s'$ (the actions that change nothing): without it those always get the same score.
 - The network has one output: it rates one (transition, action) pair at a time, it does not choose.
-- Each hidden layer is followed by layer normalisation (`nn.LayerNorm`, before the ReLU), which the Q-networks do
-  not have: for each input on its own, the 256 values of the layer are shifted and scaled to mean 0 and standard
-  deviation 1, then a learned scale and shift per unit. It was added on 2026-12-18 to keep the scores small
-  (results below).
-- The hidden layers start as the Q-network's do. The output layer starts with zero weights and the bias
+- Every layer is followed by layer normalisation (`nn.LayerNorm`, before the ReLU), which the Q-networks have only
+  in the extra layer of the large grids: for each input on its own, the values of the layer are shifted and scaled
+  to mean 0 and standard deviation 1, then a learned scale and shift per unit. It was added on 2026-12-18 to keep
+  the scores small (results below, measured with the layers of that date).
+- **No skip connection.** A second hidden layer whose output was added to its input was in the network on
+  2026-12-20 (on 2026-12-19 only on grids with a side above 10) and was taken out on 2026-12-21, on every grid
+  size: the actor and the scores were the same with it (results below). The sigmoid below comes after the output
+  layer, so no skip connection goes around it: where a score is far from 0 the slope of the sigmoid,
+  $\sigma(z)(1 - \sigma(z))$, is close to 0 and multiplies the whole gradient of that score.
+- The layers below the output start as the Q-network's do. The output layer starts with zero weights and the bias
   `PENALTY_INITIAL_SCORE` $= -2$, so all scores are equal at first.
 
 **From scores to penalties** (`penalties_of_all_actions`). A sigmoid turns the score of each action, on its own,
@@ -621,6 +698,82 @@ with it: the sigmoid alone, which is the rule in the code, and the sigmoid with 
   It was not trained in this form: the last MinAtar run, with the mask, was stopped at step 18,500 of 24,000 after
   every phase of the schedule had started, without an error, and the network was checked on a made-up batch.
 
+**Second hidden layer with a skip connection in the penalty network** (tried on 2026-12-20 and taken out the next
+day; DoorKey 6x6 and Empty-Random 6x6, fixed layout, seeds 1 to 3, 200,000 steps, no pre-training; table, scripts
+and the network figures of the DoorKey runs in `plots/penalty_skip_check_20261220/`). The three columns are the
+three penalty networks the code has had since the layer normalisation; the Q-networks of the first column are the
+two layers of 256 units, of the other two the 64-unit latent
+([section 6](#6-the-q-network-and-the-training-loop)).
+
+| DoorKey 6x6, seeds 1 / 2 / 3 | two layers of 256 on $[s, s', s - s', s' - s]$ (until 2026-12-19) | latents, one hidden layer (the network in the code) | latents, second hidden layer with skip connection (2026-12-20) |
+|---|---|---|---|
+| episodes that reach the goal, last quarter | 1.000 / 1.000 / 1.000 | 1.000 / 1.000 / 0.999 | 1.000 / 1.000 / 1.000 |
+| steps per episode, last quarter | 13.2 / 15.5 / 14.2 | 13.2 / 16.1 / 14.4 | 13.2 / 16.3 / 14.3 |
+| lowest goal rate (last 100 episodes) after the warm-up | 1.00 / 0.93 / 0.95 | 0.98 / 0.93 / 0.93 | 0.89 / 0.91 / 0.91 |
+| logged penalty size of the actor's steps that change nothing, last quarter | 0.99 / 0.42 / 0.76 | 1.00 / 0.08 / 0.93 | 0.69 / 0.11 / 0.65 |
+| logged penalty size of its steps that change the state, last quarter | 0.004 / 0.005 / 0.003 | 0.004 / 0.003 / 0.080 | 0.004 / 0.003 / 0.004 |
+| final scores, lowest and highest over the seeds | $-13$, $+12$ | $-16$, $+13$ | $-18$, $+14$ |
+| final sizes below 0.01 or above 0.99 (all pairs of the transition table) | 0.997 / 0.964 / 0.995 | 0.993 / 0.989 / 0.920 | 0.988 / 0.999 / 0.991 |
+
+On Empty-Random 6x6 the network with the skip connection gives 1.000 / 1.000 / 1.000 with 5.1 / 3.0 / 7.1 steps per
+episode (the baseline's lengths), a logged size of 1.00 on the steps that change nothing and 0.005 to 0.007 on the
+others; its scores end between $-16$ and $+13$, with every size below 0.01 or above 0.99.
+
+- **The actor is the same with and without the skip connection**: every seed reaches the goal, and the episode
+  lengths differ by at most 0.2 steps. The logged penalty sizes differ between the versions by no more than they
+  differ between the seeds of one version.
+- **The scores saturate as before** (99 to 100% of the sizes below 0.01 or above 0.99). The skip connection gives
+  the gradient a second way through the hidden layers, but the slope of the sigmoid multiplies the gradient of a
+  score before it reaches either way. Nothing in the network or the loss limits the size of a score.
+
+**Supervised pre-training of the penalty network** ([8.2](#82-the-schedule); 2026-12-21; DoorKey 6x6 and
+Empty-Random 6x6, fixed layout, seeds 1 to 3, 200,000 steps, no skip connection; table, scripts, the
+penalty-network figures of the DoorKey runs and the failed seed step by step in
+`plots/penalty_pretrain_check_20261221/`). The first column is the same network without the pre-training, the
+middle column of the table above.
+
+| DoorKey 6x6, seeds 1 / 2 / 3 | no pre-training | pre-trained (in the code) |
+|---|---|---|
+| episodes that reach the goal, last quarter | 1.000 / 1.000 / 0.999 | 1.000 / **0.000** / 0.999 |
+| steps per episode, last quarter | 13.2 / 16.1 / 14.4 | 13.2 / 360 / 14.8 |
+| share of the actor's steps that change nothing, last quarter | 0.006 / 0.058 / 0.011 | 0.004 / 0.954 / 0.046 |
+| logged penalty size of the actor's steps that change nothing, last quarter | 1.00 / 0.08 / 0.93 | 0.98 / 0.005 / 0.075 |
+| logged penalty size of its steps that change the state, last quarter | 0.004 / 0.003 / 0.080 | 0.004 / 0.284 / 0.004 |
+| pairs on the side of their label right after the pre-training | | 1.000 / 1.000 / 1.000 |
+| scores beyond $\pm 4.6$ right after the pre-training | | 0.40 / 0.40 / 0.41 |
+| pairs whose size crossed 0.5 between the pre-training and the end | | 0.31 / 0.35 / 0.33 |
+| mean change of a score between the pre-training and the end | | 5.1 / 4.9 / 5.2 |
+| final scores, lowest and highest over the seeds | $-16$, $+13$ | $-9$, $+6$ |
+| final sizes below 0.01 or above 0.99 | 0.993 / 0.989 / 0.920 | 0.945 / 0.847 / 0.921 |
+| active units of the penalty network at the end: latent, hidden layer | | 61, 256 / 60, 256 / 61, 256 (of 64, of 256) |
+
+On Empty-Random 6x6 the pre-trained agent gives 1.000 / 1.000 / 1.000 with 5.1 / 3.0 / 7.1 steps per episode, as
+before. Only 14 of its 180 pairs change nothing; 91% of the scores are beyond $\pm 4.6$ right after the
+pre-training, and 54 to 58% of the pairs cross 0.5 afterwards.
+
+- **The pre-training does what it is asked.** After the 200 steps every pair of the table is on the side of its
+  label: sizes of 0.94 to 0.96 on the actions that change nothing and 0.00 to 0.06 on the others (seed 2, along the
+  path to the goal).
+- **The turns then overwrite it.** The scores move by 5 on average and a third of the pairs change side. The final
+  network is again the 0 / 1 picture of the critic's greedy policy of the earlier versions: the critic's best
+  action of a state is free and most of the others are penalised, moves included (mean final size of the pairs
+  that change the state: 0.59 to 0.60).
+- **No vanishing gradient in the penalty network.** Its units are active (60 or 61 of the 64 latent units, all 256
+  hidden units: the layer normalisation centres the input of every ReLU), and the scores moved after the
+  pre-training although 40% of them started beyond $\pm 4.6$. The saturation is where the turns end (85 to 95% of
+  the sizes), not something that stops them.
+- **Seed 2 fails, by the stand-still failure of 2026-12-18.** From step 100,000 on the actor reaches the goal in no
+  episode. In the state where it stops (cell (2, 2), facing up, carrying the key) the critic's best action is
+  `right` (critic value 0.73). `pickup` and `toggle` change nothing there, and the critic values them at 0.71,
+  above the two wrong moves (0.66 and 0.59). The turns took the size of `pickup` and `toggle` from 0.95 to 0.00 and
+  put 1.00 on the two wrong moves. The actor's own values there are $-0.01$ for `toggle` and $-0.95$ for `right`,
+  and it repeats `toggle`. The objective of [8.3](#83-the-three-updates) orders the actions of a state by the
+  critic's values, and for the critic an action that changes nothing is worth $\gamma V(s)$, more than a move in
+  the wrong direction. The pre-trained rule is not part of that objective, so nothing keeps it.
+- **What three seeds show.** Without the pre-training the same seed already had almost free steps that change
+  nothing (size 0.08) but reached the goal. The runs do not show whether the pre-training makes the failure more
+  likely; they show that it does not prevent it.
+
 Two rules that tie the actions of a state together came before the sigmoid:
 
 - Until 2026-12-17 the scores were rescaled, the smallest of a state to size 0 and the largest to 1:
@@ -650,6 +803,7 @@ With $T$ the total timesteps:
 | Steps | What trains | Penalty in the actor's reward |
 |---|---|---|
 | $0$ to `PENALTY_START_FRACTION` $\cdot T$ (0.25) | the critic and the actor (the **warm-up**) | none: the actor learns the original reward |
+| at `PENALTY_START_FRACTION` $\cdot T$, once | the penalty network: `PENALTY_PRETRAIN_UPDATES` (200) supervised steps (the **pre-training**) | |
 | to `PENALTY_END_FRACTION` $\cdot T$ (0.75) | the critic, and in **turns** of `PENALTY_TURN_STEPS` (5,000) steps the penalty network, then the actor, then the penalty network, ... | the snapshot $\eta^-$ of the penalty network |
 | to $T$ | the critic and the actor | the last snapshot |
 
@@ -657,6 +811,20 @@ Both agents act in their own environment at every step of every phase, with the 
 
 - **Warm-up.** The penalty network's first feedback comes from a critic that already tells actions apart, and the
   actor it first steers has learned the task without a penalty.
+- **Pre-training** (since 2026-12-21). When the warm-up ends, before its first turn, the penalty network takes
+  `PENALTY_PRETRAIN_UPDATES` $= 200$ supervised gradient steps. The data are the (state, action) pairs of the
+  transition table, so every pair the two agents made in the warm-up, in batches of 128. The label is the rule of
+  the reward-shaped agent, $y = 1$ where the action changed nothing ($s' = s$) and $y = 0$ where it changed the
+  state, and the loss is the binary cross-entropy between the penalty size and the label:
+
+  $$L_{\text{pre}} = -\big[\,y \log \sigma(z_\eta) + (1 - y) \log\big(1 - \sigma(z_\eta)\big)\big]$$
+
+  The turns then start from the manual penalty instead of from equal penalties and change it from there. The
+  labels 0 and 1 are never reached, so more steps only push the scores further from 0: in a test on saved
+  transition tables (DoorKey 6x6 and 20x20, Empty-Random 6x6) 98 to 100% of the pairs were on the right side of
+  size 0.5 after 200 steps, with about 40% of the DoorKey scores beyond $\pm 4.6$ (slope of the sigmoid below
+  0.01); after 500 steps more than 90% were beyond it. The network is saved at that moment as
+  `penalty_net_pretrained.pt`. With `--load-model` there is no pre-training.
 - **Start of an actor turn.** The penalties the actor will learn are fixed as a snapshot $\eta^-$ of the penalty
   network, and the actor's replay buffer is **emptied**: every transition in it was stored with the previous
   penalties. The actor keeps its weights, its target network and its optimizer, and takes its first update of the
@@ -768,6 +936,36 @@ stood in it at least once per 10 episodes in the last quarter of training (`MIN_
 explored, such as the start cell with the key already picked up; those are left out. `plot_q_values.py` applies
 the same rule to its heat maps, for each agent with its own visits.
 
+`plot_network_weights.py` draws the networks of a run, two figures per seed (`plots/.../network_weights/`): the
+actor and the critic in one, the penalty network in the other. For every layer it shows the weights as a heat map
+(one column per unit, one row per input; red above 0, blue below, white at 0) and, below it, the output of every
+unit after its ReLU in every state of the transition table, so all states either agent visited (one row per state;
+for the hidden layer of the penalty network one row per (state, action) pair). A unit whose output is 0 in all of
+those rows is **inactive** and drawn as a grey column, with the count in the panel title: it adds nothing to the
+output and its incoming weights get no gradient. The weights of the output layer are in the last column: one column
+per action for the Q-networks, one bar per hidden unit for the penalty network.
+
+The rows of a weights map are grouped by the part of the input they belong to, one block of rows per part with its
+name and its number of inputs on the left. A block is at least 7% of the map's height (`MIN_PART_SHARE`), so a part
+of 3 inputs can be seen; the heights therefore do not compare the sizes of the parts.
+
+- *Latent layers* (they read the state vector). The vector is the grid cell by cell, 3 values per cell (object
+  type, colour, state), then the 4 values of the direction, so the inputs of the key or of the walls are not next to
+  each other in it. The script groups the cells by what they hold in the visited states of the run: `direction`
+  (the last 4 inputs), `key cell`, `door cell`, `goal cell` (a cell where that object was seen in at least one
+  state; the key's cell is empty once the key is picked up, and the image shows the carried key nowhere else),
+  `map: wall cells` (a wall in every state) and `position: floor cells` (every other cell: empty, or the agent
+  stands on it). This needs the fixed layout; without it there are two blocks, the direction and the grid cells.
+- *Hidden layer of the penalty network*: `z`, `z'`, `z − z'`, `z' − z` (64 inputs each) and `action` (one input per
+  action).
+- The other layers read the units of the layer before them and have one block.
+
+The penalty figure has one more panel, for the gradient that the units cannot show: the score of every (state,
+action) pair right after the pre-training (`penalty_net_pretrained.pt`) against its score at the end of training
+(`penalty_net.pt`). A point on the dashed diagonal was not changed by the turns. The grey area is where a score is
+beyond $\pm 4.6$, so where the slope of the sigmoid is below 0.01; the title gives the share of the pairs there at
+both moments.
+
 ---
 
 ## 9. Masking
@@ -788,7 +986,7 @@ useless:
 | Method | Rule | Works on |
 |---|---|---|
 | Manual stuck penalty | the observation is unchanged | MiniGrid |
-| Learned penalty | a network reads the transition $[s, s', s - s', s' - s]$ and is trained from the values of the original reward ([section 8](#8-the-learned-penalty), [9.2](#92-the-learned-penalty-on-atari), [9.3](#93-the-learned-penalty-on-minatar)) | MiniGrid, Atari, MinAtar |
+| Learned penalty | a network reads the transition ($s$, $s'$ and their difference) and is trained from the values of the original reward ([section 8](#8-the-learned-penalty), [9.2](#92-the-learned-penalty-on-atari), [9.3](#93-the-learned-penalty-on-minatar)) | MiniGrid, Atari, MinAtar |
 | VQ-VAE penalty | the discrete code of the state is unchanged | classic control, Atari |
 
 ### 9.1 VQ-VAE penalty for continuous states and pixels
@@ -916,6 +1114,8 @@ the game's random number generator, hence it is exact once sticky actions are sw
   `PENALTY_TURN_STEPS` $= 10{,}000$ steps (one update per step) until 75%, then the actor to the end.
   `s'_a` is
   taken from copies of the actor's game only and stored in the actor's buffer.
+- The supervised pre-training of [8.2](#82-the-schedule) (2026-12-21) is in the MiniGrid agent only; this script
+  does not have it. MinAtar and Atari are to be taken up again later, with the VQ-VAE.
 - Recorded: `penalty_no_change` is the mean penalty size of the transitions the agent made that changed nothing,
   `penalty_taken` for all the transitions it made, `penalty_greedy` for those made by a greedy choice; at greedy
   choices, the penalty size of the actions whose copy of the game gives the same observation as `noop`'s
