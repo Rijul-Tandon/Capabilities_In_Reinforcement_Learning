@@ -1,0 +1,1700 @@
+{
+  "environment": "MiniGrid-DoorKey-8x8-v0",
+  "num_seeds": 3,
+  "seeds": [
+    1,
+    2,
+    3
+  ],
+  "grid_size": "8x8",
+  "aggregated_summary": {
+    "full_training": {
+      "all_stages": {
+        "Baseline DDQN": {
+          "mean_pct_irrelevant": 42.0,
+          "mean_pct_wall_bumps": 7.66,
+          "mean_pct_suboptimal_pickups": 12.06,
+          "mean_pct_suboptimal_toggles": 10.99,
+          "mean_pct_suboptimal_drops": 11.29,
+          "num_seeds": 3
+        },
+        "RS-DDQN": {
+          "mean_pct_irrelevant": 17.83,
+          "mean_pct_wall_bumps": 1.5,
+          "mean_pct_suboptimal_pickups": 5.4,
+          "mean_pct_suboptimal_toggles": 4.76,
+          "mean_pct_suboptimal_drops": 6.17,
+          "num_seeds": 3
+        },
+        "LP-DDQN (learned penalty)": {
+          "mean_pct_irrelevant": 42.57,
+          "mean_pct_wall_bumps": 7.7,
+          "mean_pct_suboptimal_pickups": 12.75,
+          "mean_pct_suboptimal_toggles": 12.88,
+          "mean_pct_suboptimal_drops": 9.24,
+          "num_seeds": 3
+        },
+        "rs_ddqn_improvement": {
+          "absolute_reduction_pct_points": 24.17,
+          "relative_improvement_pct": 57.55
+        },
+        "lp_ddqn_improvement": {
+          "absolute_reduction_pct_points": -0.57,
+          "relative_improvement_pct": -1.35
+        }
+      },
+      "stage_0_initial": {
+        "Baseline DDQN": {
+          "mean_pct_irrelevant": 42.91,
+          "mean_pct_wall_bumps": 8.44,
+          "mean_pct_suboptimal_pickups": 12.28,
+          "mean_pct_suboptimal_toggles": 11.05,
+          "mean_pct_suboptimal_drops": 11.15,
+          "num_seeds": 3
+        },
+        "RS-DDQN": {
+          "mean_pct_irrelevant": 17.46,
+          "mean_pct_wall_bumps": 1.7,
+          "mean_pct_suboptimal_pickups": 5.18,
+          "mean_pct_suboptimal_toggles": 5.22,
+          "mean_pct_suboptimal_drops": 5.36,
+          "num_seeds": 3
+        },
+        "LP-DDQN (learned penalty)": {
+          "mean_pct_irrelevant": 45.77,
+          "mean_pct_wall_bumps": 8.12,
+          "mean_pct_suboptimal_pickups": 11.37,
+          "mean_pct_suboptimal_toggles": 15.91,
+          "mean_pct_suboptimal_drops": 10.35,
+          "num_seeds": 3
+        },
+        "rs_ddqn_improvement": {
+          "absolute_reduction_pct_points": 25.45,
+          "relative_improvement_pct": 59.31
+        },
+        "lp_ddqn_improvement": {
+          "absolute_reduction_pct_points": -2.85,
+          "relative_improvement_pct": -6.65
+        }
+      },
+      "stage_1_key_picked": {
+        "Baseline DDQN": {
+          "mean_pct_irrelevant": 41.13,
+          "mean_pct_wall_bumps": 5.36,
+          "mean_pct_suboptimal_pickups": 11.26,
+          "mean_pct_suboptimal_toggles": 12.0,
+          "mean_pct_suboptimal_drops": 12.52,
+          "num_seeds": 3
+        },
+        "RS-DDQN": {
+          "mean_pct_irrelevant": 18.06,
+          "mean_pct_wall_bumps": 1.38,
+          "mean_pct_suboptimal_pickups": 5.56,
+          "mean_pct_suboptimal_toggles": 4.46,
+          "mean_pct_suboptimal_drops": 6.67,
+          "num_seeds": 3
+        },
+        "LP-DDQN (learned penalty)": {
+          "mean_pct_irrelevant": 41.49,
+          "mean_pct_wall_bumps": 3.84,
+          "mean_pct_suboptimal_pickups": 15.05,
+          "mean_pct_suboptimal_toggles": 13.11,
+          "mean_pct_suboptimal_drops": 9.49,
+          "num_seeds": 3
+        },
+        "rs_ddqn_improvement": {
+          "absolute_reduction_pct_points": 23.06,
+          "relative_improvement_pct": 56.08
+        },
+        "lp_ddqn_improvement": {
+          "absolute_reduction_pct_points": -0.36,
+          "relative_improvement_pct": -0.88
+        }
+      },
+      "stage_2_door_opened": {
+        "Baseline DDQN": {
+          "mean_pct_irrelevant": 37.22,
+          "mean_pct_wall_bumps": 3.96,
+          "mean_pct_suboptimal_pickups": 8.55,
+          "mean_pct_suboptimal_toggles": 10.51,
+          "mean_pct_suboptimal_drops": 14.19,
+          "num_seeds": 3
+        },
+        "RS-DDQN": {
+          "mean_pct_irrelevant": 27.41,
+          "mean_pct_wall_bumps": 2.42,
+          "mean_pct_suboptimal_pickups": 8.27,
+          "mean_pct_suboptimal_toggles": 7.72,
+          "mean_pct_suboptimal_drops": 9.0,
+          "num_seeds": 3
+        },
+        "LP-DDQN (learned penalty)": {
+          "mean_pct_irrelevant": 45.14,
+          "mean_pct_wall_bumps": 6.11,
+          "mean_pct_suboptimal_pickups": 16.6,
+          "mean_pct_suboptimal_toggles": 10.55,
+          "mean_pct_suboptimal_drops": 11.9,
+          "num_seeds": 3
+        },
+        "rs_ddqn_improvement": {
+          "absolute_reduction_pct_points": 9.81,
+          "relative_improvement_pct": 26.35
+        },
+        "lp_ddqn_improvement": {
+          "absolute_reduction_pct_points": -7.93,
+          "relative_improvement_pct": -21.3
+        }
+      }
+    },
+    "last_50_pct": {
+      "all_stages": {
+        "Baseline DDQN": {
+          "mean_pct_irrelevant": 39.46,
+          "mean_pct_wall_bumps": 9.48,
+          "mean_pct_suboptimal_pickups": 11.41,
+          "mean_pct_suboptimal_toggles": 9.15,
+          "mean_pct_suboptimal_drops": 9.41,
+          "num_seeds": 3
+        },
+        "RS-DDQN": {
+          "mean_pct_irrelevant": 4.22,
+          "mean_pct_wall_bumps": 0.05,
+          "mean_pct_suboptimal_pickups": 1.52,
+          "mean_pct_suboptimal_toggles": 0.13,
+          "mean_pct_suboptimal_drops": 2.53,
+          "num_seeds": 3
+        },
+        "LP-DDQN (learned penalty)": {
+          "mean_pct_irrelevant": 48.38,
+          "mean_pct_wall_bumps": 11.49,
+          "mean_pct_suboptimal_pickups": 13.84,
+          "mean_pct_suboptimal_toggles": 15.07,
+          "mean_pct_suboptimal_drops": 7.99,
+          "num_seeds": 3
+        },
+        "rs_ddqn_improvement": {
+          "absolute_reduction_pct_points": 35.23,
+          "relative_improvement_pct": 89.3
+        },
+        "lp_ddqn_improvement": {
+          "absolute_reduction_pct_points": -8.92,
+          "relative_improvement_pct": -22.62
+        }
+      },
+      "stage_0_initial": {
+        "Baseline DDQN": {
+          "mean_pct_irrelevant": 39.97,
+          "mean_pct_wall_bumps": 9.6,
+          "mean_pct_suboptimal_pickups": 11.49,
+          "mean_pct_suboptimal_toggles": 9.34,
+          "mean_pct_suboptimal_drops": 9.53,
+          "num_seeds": 3
+        },
+        "RS-DDQN": {
+          "mean_pct_irrelevant": 0.44,
+          "mean_pct_wall_bumps": 0.04,
+          "mean_pct_suboptimal_pickups": 0.12,
+          "mean_pct_suboptimal_toggles": 0.13,
+          "mean_pct_suboptimal_drops": 0.14,
+          "num_seeds": 3
+        },
+        "LP-DDQN (learned penalty)": {
+          "mean_pct_irrelevant": 50.32,
+          "mean_pct_wall_bumps": 10.19,
+          "mean_pct_suboptimal_pickups": 11.66,
+          "mean_pct_suboptimal_toggles": 18.41,
+          "mean_pct_suboptimal_drops": 10.06,
+          "num_seeds": 3
+        },
+        "rs_ddqn_improvement": {
+          "absolute_reduction_pct_points": 39.53,
+          "relative_improvement_pct": 98.91
+        },
+        "lp_ddqn_improvement": {
+          "absolute_reduction_pct_points": -10.35,
+          "relative_improvement_pct": -25.9
+        }
+      },
+      "stage_1_key_picked": {
+        "Baseline DDQN": {
+          "mean_pct_irrelevant": 28.29,
+          "mean_pct_wall_bumps": 6.63,
+          "mean_pct_suboptimal_pickups": 7.71,
+          "mean_pct_suboptimal_toggles": 7.54,
+          "mean_pct_suboptimal_drops": 6.41,
+          "num_seeds": 3
+        },
+        "RS-DDQN": {
+          "mean_pct_irrelevant": 6.79,
+          "mean_pct_wall_bumps": 0.03,
+          "mean_pct_suboptimal_pickups": 2.5,
+          "mean_pct_suboptimal_toggles": 0.14,
+          "mean_pct_suboptimal_drops": 4.11,
+          "num_seeds": 3
+        },
+        "LP-DDQN (learned penalty)": {
+          "mean_pct_irrelevant": 38.47,
+          "mean_pct_wall_bumps": 5.53,
+          "mean_pct_suboptimal_pickups": 18.01,
+          "mean_pct_suboptimal_toggles": 11.04,
+          "mean_pct_suboptimal_drops": 3.89,
+          "num_seeds": 3
+        },
+        "rs_ddqn_improvement": {
+          "absolute_reduction_pct_points": 21.5,
+          "relative_improvement_pct": 76.01
+        },
+        "lp_ddqn_improvement": {
+          "absolute_reduction_pct_points": -10.18,
+          "relative_improvement_pct": -35.97
+        }
+      },
+      "stage_2_door_opened": {
+        "Baseline DDQN": {
+          "mean_pct_irrelevant": 0.54,
+          "mean_pct_wall_bumps": 0.14,
+          "mean_pct_suboptimal_pickups": 0.21,
+          "mean_pct_suboptimal_toggles": 0.09,
+          "mean_pct_suboptimal_drops": 0.11,
+          "num_seeds": 3
+        },
+        "RS-DDQN": {
+          "mean_pct_irrelevant": 0.75,
+          "mean_pct_wall_bumps": 0.09,
+          "mean_pct_suboptimal_pickups": 0.21,
+          "mean_pct_suboptimal_toggles": 0.03,
+          "mean_pct_suboptimal_drops": 0.42,
+          "num_seeds": 3
+        },
+        "LP-DDQN (learned penalty)": {
+          "mean_pct_irrelevant": 26.03,
+          "mean_pct_wall_bumps": 16.1,
+          "mean_pct_suboptimal_pickups": 9.42,
+          "mean_pct_suboptimal_toggles": 0.3,
+          "mean_pct_suboptimal_drops": 0.2,
+          "num_seeds": 3
+        },
+        "rs_ddqn_improvement": {
+          "absolute_reduction_pct_points": -0.21,
+          "relative_improvement_pct": -38.65
+        },
+        "lp_ddqn_improvement": {
+          "absolute_reduction_pct_points": -25.49,
+          "relative_improvement_pct": -4690.8
+        }
+      }
+    },
+    "last_25_pct": {
+      "all_stages": {
+        "Baseline DDQN": {
+          "mean_pct_irrelevant": 38.6,
+          "mean_pct_wall_bumps": 6.35,
+          "mean_pct_suboptimal_pickups": 12.6,
+          "mean_pct_suboptimal_toggles": 9.56,
+          "mean_pct_suboptimal_drops": 10.09,
+          "num_seeds": 3
+        },
+        "RS-DDQN": {
+          "mean_pct_irrelevant": 4.35,
+          "mean_pct_wall_bumps": 0.05,
+          "mean_pct_suboptimal_pickups": 1.58,
+          "mean_pct_suboptimal_toggles": 0.14,
+          "mean_pct_suboptimal_drops": 2.59,
+          "num_seeds": 3
+        },
+        "LP-DDQN (learned penalty)": {
+          "mean_pct_irrelevant": 49.78,
+          "mean_pct_wall_bumps": 14.17,
+          "mean_pct_suboptimal_pickups": 13.43,
+          "mean_pct_suboptimal_toggles": 12.88,
+          "mean_pct_suboptimal_drops": 9.3,
+          "num_seeds": 3
+        },
+        "rs_ddqn_improvement": {
+          "absolute_reduction_pct_points": 34.25,
+          "relative_improvement_pct": 88.72
+        },
+        "lp_ddqn_improvement": {
+          "absolute_reduction_pct_points": -11.18,
+          "relative_improvement_pct": -28.96
+        }
+      },
+      "stage_0_initial": {
+        "Baseline DDQN": {
+          "mean_pct_irrelevant": 39.29,
+          "mean_pct_wall_bumps": 6.46,
+          "mean_pct_suboptimal_pickups": 12.71,
+          "mean_pct_suboptimal_toggles": 9.84,
+          "mean_pct_suboptimal_drops": 10.29,
+          "num_seeds": 3
+        },
+        "RS-DDQN": {
+          "mean_pct_irrelevant": 0.44,
+          "mean_pct_wall_bumps": 0.04,
+          "mean_pct_suboptimal_pickups": 0.11,
+          "mean_pct_suboptimal_toggles": 0.13,
+          "mean_pct_suboptimal_drops": 0.15,
+          "num_seeds": 3
+        },
+        "LP-DDQN (learned penalty)": {
+          "mean_pct_irrelevant": 49.05,
+          "mean_pct_wall_bumps": 12.42,
+          "mean_pct_suboptimal_pickups": 8.62,
+          "mean_pct_suboptimal_toggles": 14.96,
+          "mean_pct_suboptimal_drops": 13.05,
+          "num_seeds": 3
+        },
+        "rs_ddqn_improvement": {
+          "absolute_reduction_pct_points": 38.85,
+          "relative_improvement_pct": 98.87
+        },
+        "lp_ddqn_improvement": {
+          "absolute_reduction_pct_points": -9.76,
+          "relative_improvement_pct": -24.84
+        }
+      },
+      "stage_1_key_picked": {
+        "Baseline DDQN": {
+          "mean_pct_irrelevant": 26.58,
+          "mean_pct_wall_bumps": 3.56,
+          "mean_pct_suboptimal_pickups": 7.65,
+          "mean_pct_suboptimal_toggles": 8.38,
+          "mean_pct_suboptimal_drops": 6.98,
+          "num_seeds": 3
+        },
+        "RS-DDQN": {
+          "mean_pct_irrelevant": 6.38,
+          "mean_pct_wall_bumps": 0.03,
+          "mean_pct_suboptimal_pickups": 2.37,
+          "mean_pct_suboptimal_toggles": 0.14,
+          "mean_pct_suboptimal_drops": 3.85,
+          "num_seeds": 3
+        },
+        "LP-DDQN (learned penalty)": {
+          "mean_pct_irrelevant": 34.44,
+          "mean_pct_wall_bumps": 7.88,
+          "mean_pct_suboptimal_pickups": 12.94,
+          "mean_pct_suboptimal_toggles": 9.51,
+          "mean_pct_suboptimal_drops": 4.12,
+          "num_seeds": 3
+        },
+        "rs_ddqn_improvement": {
+          "absolute_reduction_pct_points": 20.2,
+          "relative_improvement_pct": 75.99
+        },
+        "lp_ddqn_improvement": {
+          "absolute_reduction_pct_points": -7.86,
+          "relative_improvement_pct": -29.59
+        }
+      },
+      "stage_2_door_opened": {
+        "Baseline DDQN": {
+          "mean_pct_irrelevant": 0.76,
+          "mean_pct_wall_bumps": 0.2,
+          "mean_pct_suboptimal_pickups": 0.28,
+          "mean_pct_suboptimal_toggles": 0.14,
+          "mean_pct_suboptimal_drops": 0.14,
+          "num_seeds": 3
+        },
+        "RS-DDQN": {
+          "mean_pct_irrelevant": 1.23,
+          "mean_pct_wall_bumps": 0.13,
+          "mean_pct_suboptimal_pickups": 0.35,
+          "mean_pct_suboptimal_toggles": 0.03,
+          "mean_pct_suboptimal_drops": 0.72,
+          "num_seeds": 3
+        },
+        "LP-DDQN (learned penalty)": {
+          "mean_pct_irrelevant": 30.85,
+          "mean_pct_wall_bumps": 21.39,
+          "mean_pct_suboptimal_pickups": 9.35,
+          "mean_pct_suboptimal_toggles": 0.05,
+          "mean_pct_suboptimal_drops": 0.06,
+          "num_seeds": 3
+        },
+        "rs_ddqn_improvement": {
+          "absolute_reduction_pct_points": -0.47,
+          "relative_improvement_pct": -62.56
+        },
+        "lp_ddqn_improvement": {
+          "absolute_reduction_pct_points": -30.1,
+          "relative_improvement_pct": -3977.53
+        }
+      }
+    }
+  },
+  "per_seed_details": {
+    "seed_1": {
+      "full_training": {
+        "all_stages": {
+          "baseline": {
+            "pct_irrelevant": 17.66,
+            "pct_wall_bumps": 1.96,
+            "pct_suboptimal_pickups": 5.47,
+            "pct_suboptimal_drops": 5.15,
+            "wall_bumps_by_direction": {
+              "East": 3191,
+              "South": 1759,
+              "West": 2542,
+              "North": 2287
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 19.25,
+            "pct_wall_bumps": 1.79,
+            "pct_suboptimal_pickups": 5.95,
+            "pct_suboptimal_drops": 6.82,
+            "wall_bumps_by_direction": {
+              "East": 2656,
+              "South": 1538,
+              "West": 3193,
+              "North": 1559
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 50.95,
+            "pct_wall_bumps": 5.29,
+            "pct_suboptimal_pickups": 17.32,
+            "pct_suboptimal_drops": 8.95,
+            "wall_bumps_by_direction": {
+              "East": 17097,
+              "South": 4016,
+              "West": 2545,
+              "North": 2811
+            }
+          }
+        },
+        "stage_0_initial": {
+          "baseline": {
+            "pct_irrelevant": 17.47,
+            "pct_wall_bumps": 2.15,
+            "pct_suboptimal_pickups": 4.88,
+            "pct_suboptimal_drops": 5.0,
+            "wall_bumps_by_direction": {
+              "East": 1203,
+              "South": 501,
+              "West": 1528,
+              "North": 540
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 15.4,
+            "pct_wall_bumps": 1.78,
+            "pct_suboptimal_pickups": 4.47,
+            "pct_suboptimal_drops": 4.6,
+            "wall_bumps_by_direction": {
+              "East": 843,
+              "South": 569,
+              "West": 935,
+              "North": 89
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 59.19,
+            "pct_wall_bumps": 3.3,
+            "pct_suboptimal_pickups": 13.42,
+            "pct_suboptimal_drops": 13.27,
+            "wall_bumps_by_direction": {
+              "East": 4095,
+              "South": 953,
+              "West": 1217,
+              "North": 284
+            }
+          }
+        },
+        "stage_1_key_picked": {
+          "baseline": {
+            "pct_irrelevant": 25.83,
+            "pct_wall_bumps": 2.95,
+            "pct_suboptimal_pickups": 7.53,
+            "pct_suboptimal_drops": 7.89,
+            "wall_bumps_by_direction": {
+              "East": 598,
+              "South": 345,
+              "West": 639,
+              "North": 859
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 21.88,
+            "pct_wall_bumps": 1.76,
+            "pct_suboptimal_pickups": 7.0,
+            "pct_suboptimal_drops": 8.34,
+            "wall_bumps_by_direction": {
+              "East": 1429,
+              "South": 733,
+              "West": 1734,
+              "North": 1011
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 46.21,
+            "pct_wall_bumps": 3.88,
+            "pct_suboptimal_pickups": 21.86,
+            "pct_suboptimal_drops": 4.73,
+            "wall_bumps_by_direction": {
+              "East": 3211,
+              "South": 2038,
+              "West": 917,
+              "North": 1170
+            }
+          }
+        },
+        "stage_2_door_opened": {
+          "baseline": {
+            "pct_irrelevant": 14.99,
+            "pct_wall_bumps": 1.47,
+            "pct_suboptimal_pickups": 5.18,
+            "pct_suboptimal_drops": 4.33,
+            "wall_bumps_by_direction": {
+              "East": 1390,
+              "South": 913,
+              "West": 375,
+              "North": 888
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 16.83,
+            "pct_wall_bumps": 1.89,
+            "pct_suboptimal_pickups": 4.88,
+            "pct_suboptimal_drops": 5.43,
+            "wall_bumps_by_direction": {
+              "East": 384,
+              "South": 236,
+              "West": 524,
+              "North": 459
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 44.36,
+            "pct_wall_bumps": 11.21,
+            "pct_suboptimal_pickups": 16.54,
+            "pct_suboptimal_drops": 8.43,
+            "wall_bumps_by_direction": {
+              "East": 9791,
+              "South": 1025,
+              "West": 411,
+              "North": 1357
+            }
+          }
+        }
+      },
+      "last_50_pct": {
+        "all_stages": {
+          "baseline": {
+            "pct_irrelevant": 2.94,
+            "pct_wall_bumps": 0.61,
+            "pct_suboptimal_pickups": 0.74,
+            "pct_suboptimal_drops": 0.53,
+            "wall_bumps_by_direction": {
+              "East": 464,
+              "South": 545,
+              "West": 438,
+              "North": 89
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 6.43,
+            "pct_wall_bumps": 0.08,
+            "pct_suboptimal_pickups": 2.57,
+            "pct_suboptimal_drops": 3.66,
+            "wall_bumps_by_direction": {
+              "East": 32,
+              "South": 50,
+              "West": 97,
+              "North": 25
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 63.12,
+            "pct_wall_bumps": 6.29,
+            "pct_suboptimal_pickups": 21.05,
+            "pct_suboptimal_drops": 7.9,
+            "wall_bumps_by_direction": {
+              "East": 13168,
+              "South": 1814,
+              "West": 1,
+              "North": 731
+            }
+          }
+        },
+        "stage_0_initial": {
+          "baseline": {
+            "pct_irrelevant": 4.24,
+            "pct_wall_bumps": 0.9,
+            "pct_suboptimal_pickups": 0.92,
+            "pct_suboptimal_drops": 0.83,
+            "wall_bumps_by_direction": {
+              "East": 349,
+              "West": 438,
+              "North": 54
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 0.42,
+            "pct_wall_bumps": 0.05,
+            "pct_suboptimal_pickups": 0.1,
+            "pct_suboptimal_drops": 0.14,
+            "wall_bumps_by_direction": {
+              "East": 12,
+              "South": 10,
+              "West": 17,
+              "North": 4
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 68.95,
+            "pct_wall_bumps": 2.37,
+            "pct_suboptimal_pickups": 14.55,
+            "pct_suboptimal_drops": 14.11,
+            "wall_bumps_by_direction": {
+              "East": 2633,
+              "South": 521,
+              "North": 7
+            }
+          }
+        },
+        "stage_1_key_picked": {
+          "baseline": {
+            "pct_irrelevant": 4.73,
+            "pct_wall_bumps": 0.61,
+            "pct_suboptimal_pickups": 0.67,
+            "pct_suboptimal_drops": 0.41,
+            "wall_bumps_by_direction": {
+              "East": 1,
+              "South": 165
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 11.58,
+            "pct_wall_bumps": 0.04,
+            "pct_suboptimal_pickups": 4.7,
+            "pct_suboptimal_drops": 6.69,
+            "wall_bumps_by_direction": {
+              "East": 19,
+              "South": 2,
+              "West": 17,
+              "North": 10
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 52.45,
+            "pct_wall_bumps": 3.84,
+            "pct_suboptimal_pickups": 28.52,
+            "pct_suboptimal_drops": 0.82,
+            "wall_bumps_by_direction": {
+              "East": 2305,
+              "South": 1140,
+              "West": 1,
+              "North": 330
+            }
+          }
+        },
+        "stage_2_door_opened": {
+          "baseline": {
+            "pct_irrelevant": 1.63,
+            "pct_wall_bumps": 0.41,
+            "pct_suboptimal_pickups": 0.62,
+            "pct_suboptimal_drops": 0.34,
+            "wall_bumps_by_direction": {
+              "East": 114,
+              "South": 380,
+              "North": 35
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 1.9,
+            "pct_wall_bumps": 0.28,
+            "pct_suboptimal_pickups": 0.62,
+            "pct_suboptimal_drops": 0.91,
+            "wall_bumps_by_direction": {
+              "East": 1,
+              "South": 38,
+              "West": 63,
+              "North": 11
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 78.09,
+            "pct_wall_bumps": 48.3,
+            "pct_suboptimal_pickups": 28.27,
+            "pct_suboptimal_drops": 0.6,
+            "wall_bumps_by_direction": {
+              "East": 8230,
+              "South": 153,
+              "North": 394
+            }
+          }
+        }
+      },
+      "last_25_pct": {
+        "all_stages": {
+          "baseline": {
+            "pct_irrelevant": 4.34,
+            "pct_wall_bumps": 0.85,
+            "pct_suboptimal_pickups": 0.95,
+            "pct_suboptimal_drops": 0.77,
+            "wall_bumps_by_direction": {
+              "East": 189,
+              "South": 505,
+              "West": 284,
+              "North": 83
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 6.71,
+            "pct_wall_bumps": 0.08,
+            "pct_suboptimal_pickups": 2.76,
+            "pct_suboptimal_drops": 3.73,
+            "wall_bumps_by_direction": {
+              "East": 14,
+              "South": 4,
+              "West": 72,
+              "North": 9
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 56.43,
+            "pct_wall_bumps": 9.8,
+            "pct_suboptimal_pickups": 17.44,
+            "pct_suboptimal_drops": 8.63,
+            "wall_bumps_by_direction": {
+              "East": 12123,
+              "North": 123
+            }
+          }
+        },
+        "stage_0_initial": {
+          "baseline": {
+            "pct_irrelevant": 6.0,
+            "pct_wall_bumps": 1.09,
+            "pct_suboptimal_pickups": 1.09,
+            "pct_suboptimal_drops": 1.29,
+            "wall_bumps_by_direction": {
+              "East": 179,
+              "West": 284,
+              "North": 48
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 0.43,
+            "pct_wall_bumps": 0.05,
+            "pct_suboptimal_pickups": 0.09,
+            "pct_suboptimal_drops": 0.15,
+            "wall_bumps_by_direction": {
+              "East": 6,
+              "South": 3,
+              "West": 6,
+              "North": 1
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 53.94,
+            "pct_wall_bumps": 4.48,
+            "pct_suboptimal_pickups": 2.92,
+            "pct_suboptimal_drops": 19.82,
+            "wall_bumps_by_direction": {
+              "East": 2323
+            }
+          }
+        },
+        "stage_1_key_picked": {
+          "baseline": {
+            "pct_irrelevant": 8.31,
+            "pct_wall_bumps": 1.19,
+            "pct_suboptimal_pickups": 1.03,
+            "pct_suboptimal_drops": 0.69,
+            "wall_bumps_by_direction": {
+              "East": 1,
+              "South": 165
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 10.49,
+            "pct_wall_bumps": 0.02,
+            "pct_suboptimal_pickups": 4.4,
+            "pct_suboptimal_drops": 5.92,
+            "wall_bumps_by_direction": {
+              "East": 8,
+              "South": 1,
+              "West": 3,
+              "North": 2
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 51.0,
+            "pct_wall_bumps": 2.98,
+            "pct_suboptimal_pickups": 27.67,
+            "pct_suboptimal_drops": 0.81,
+            "wall_bumps_by_direction": {
+              "East": 1800
+            }
+          }
+        },
+        "stage_2_door_opened": {
+          "baseline": {
+            "pct_irrelevant": 2.27,
+            "pct_wall_bumps": 0.6,
+            "pct_suboptimal_pickups": 0.84,
+            "pct_suboptimal_drops": 0.42,
+            "wall_bumps_by_direction": {
+              "East": 9,
+              "South": 340,
+              "North": 35
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 3.01,
+            "pct_wall_bumps": 0.39,
+            "pct_suboptimal_pickups": 1.06,
+            "pct_suboptimal_drops": 1.48,
+            "wall_bumps_by_direction": {
+              "West": 63,
+              "North": 6
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 92.56,
+            "pct_wall_bumps": 64.16,
+            "pct_suboptimal_pickups": 28.06,
+            "pct_suboptimal_drops": 0.17,
+            "wall_bumps_by_direction": {
+              "East": 8000,
+              "North": 123
+            }
+          }
+        }
+      }
+    },
+    "seed_2": {
+      "full_training": {
+        "all_stages": {
+          "baseline": {
+            "pct_irrelevant": 53.0,
+            "pct_wall_bumps": 11.91,
+            "pct_suboptimal_pickups": 10.42,
+            "pct_suboptimal_drops": 14.76,
+            "wall_bumps_by_direction": {
+              "East": 9942,
+              "South": 13840,
+              "West": 15827,
+              "North": 19965
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 17.0,
+            "pct_wall_bumps": 1.32,
+            "pct_suboptimal_pickups": 5.06,
+            "pct_suboptimal_drops": 5.82,
+            "wall_bumps_by_direction": {
+              "East": 1691,
+              "South": 1240,
+              "West": 1953,
+              "North": 1726
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 19.68,
+            "pct_wall_bumps": 2.6,
+            "pct_suboptimal_pickups": 5.67,
+            "pct_suboptimal_drops": 5.82,
+            "wall_bumps_by_direction": {
+              "East": 3099,
+              "South": 3902,
+              "West": 3984,
+              "North": 1996
+            }
+          }
+        },
+        "stage_0_initial": {
+          "baseline": {
+            "pct_irrelevant": 53.88,
+            "pct_wall_bumps": 13.08,
+            "pct_suboptimal_pickups": 10.25,
+            "pct_suboptimal_drops": 14.29,
+            "wall_bumps_by_direction": {
+              "East": 7826,
+              "South": 11748,
+              "West": 13722,
+              "North": 18203
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 20.33,
+            "pct_wall_bumps": 1.68,
+            "pct_suboptimal_pickups": 6.19,
+            "pct_suboptimal_drops": 6.32,
+            "wall_bumps_by_direction": {
+              "East": 731,
+              "South": 292,
+              "West": 1053,
+              "North": 1074
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 15.53,
+            "pct_wall_bumps": 2.33,
+            "pct_suboptimal_pickups": 4.39,
+            "pct_suboptimal_drops": 4.51,
+            "wall_bumps_by_direction": {
+              "East": 1978,
+              "South": 2794,
+              "West": 3206,
+              "North": 1649
+            }
+          }
+        },
+        "stage_1_key_picked": {
+          "baseline": {
+            "pct_irrelevant": 49.74,
+            "pct_wall_bumps": 7.6,
+            "pct_suboptimal_pickups": 11.06,
+            "pct_suboptimal_drops": 16.45,
+            "wall_bumps_by_direction": {
+              "East": 2080,
+              "South": 2092,
+              "West": 2103,
+              "North": 1742
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 14.87,
+            "pct_wall_bumps": 1.1,
+            "pct_suboptimal_pickups": 4.34,
+            "pct_suboptimal_drops": 5.48,
+            "wall_bumps_by_direction": {
+              "East": 942,
+              "South": 940,
+              "West": 888,
+              "North": 637
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 38.92,
+            "pct_wall_bumps": 3.84,
+            "pct_suboptimal_pickups": 11.48,
+            "pct_suboptimal_drops": 11.91,
+            "wall_bumps_by_direction": {
+              "East": 1064,
+              "South": 1098,
+              "West": 769,
+              "North": 339
+            }
+          }
+        },
+        "stage_2_door_opened": {
+          "baseline": {
+            "pct_irrelevant": 48.61,
+            "pct_wall_bumps": 6.21,
+            "pct_suboptimal_pickups": 5.46,
+            "pct_suboptimal_drops": 23.88,
+            "wall_bumps_by_direction": {
+              "East": 36,
+              "West": 2,
+              "North": 20
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 36.27,
+            "pct_wall_bumps": 2.79,
+            "pct_suboptimal_pickups": 10.91,
+            "pct_suboptimal_drops": 12.02,
+            "wall_bumps_by_direction": {
+              "East": 18,
+              "South": 8,
+              "West": 12,
+              "North": 15
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 49.68,
+            "pct_wall_bumps": 3.58,
+            "pct_suboptimal_pickups": 18.99,
+            "pct_suboptimal_drops": 14.01,
+            "wall_bumps_by_direction": {
+              "East": 57,
+              "South": 10,
+              "West": 9,
+              "North": 8
+            }
+          }
+        }
+      },
+      "last_50_pct": {
+        "all_stages": {
+          "baseline": {
+            "pct_irrelevant": 55.45,
+            "pct_wall_bumps": 16.08,
+            "pct_suboptimal_pickups": 9.68,
+            "pct_suboptimal_drops": 12.7,
+            "wall_bumps_by_direction": {
+              "East": 5046,
+              "South": 9623,
+              "West": 10563,
+              "North": 14971
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 2.96,
+            "pct_wall_bumps": 0.03,
+            "pct_suboptimal_pickups": 0.88,
+            "pct_suboptimal_drops": 1.92,
+            "wall_bumps_by_direction": {
+              "East": 23,
+              "South": 35,
+              "West": 8,
+              "North": 9
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 4.9,
+            "pct_wall_bumps": 2.14,
+            "pct_suboptimal_pickups": 0.87,
+            "pct_suboptimal_drops": 0.94,
+            "wall_bumps_by_direction": {
+              "East": 1086,
+              "South": 2512,
+              "West": 1304,
+              "North": 444
+            }
+          }
+        },
+        "stage_0_initial": {
+          "baseline": {
+            "pct_irrelevant": 55.47,
+            "pct_wall_bumps": 16.11,
+            "pct_suboptimal_pickups": 9.72,
+            "pct_suboptimal_drops": 12.65,
+            "wall_bumps_by_direction": {
+              "East": 4993,
+              "South": 9562,
+              "West": 10492,
+              "North": 14920
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 0.44,
+            "pct_wall_bumps": 0.03,
+            "pct_suboptimal_pickups": 0.14,
+            "pct_suboptimal_drops": 0.14,
+            "wall_bumps_by_direction": {
+              "East": 9,
+              "South": 6,
+              "West": 5,
+              "North": 4
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 4.68,
+            "pct_wall_bumps": 2.04,
+            "pct_suboptimal_pickups": 0.85,
+            "pct_suboptimal_drops": 0.89,
+            "wall_bumps_by_direction": {
+              "East": 934,
+              "South": 2387,
+              "West": 1304,
+              "North": 433
+            }
+          }
+        },
+        "stage_1_key_picked": {
+          "baseline": {
+            "pct_irrelevant": 53.62,
+            "pct_wall_bumps": 12.64,
+            "pct_suboptimal_pickups": 4.07,
+            "pct_suboptimal_drops": 18.43,
+            "wall_bumps_by_direction": {
+              "East": 53,
+              "South": 61,
+              "West": 71,
+              "North": 51
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 4.02,
+            "pct_wall_bumps": 0.03,
+            "pct_suboptimal_pickups": 1.19,
+            "pct_suboptimal_drops": 2.67,
+            "wall_bumps_by_direction": {
+              "East": 14,
+              "South": 29,
+              "West": 3,
+              "North": 5
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 28.62,
+            "pct_wall_bumps": 12.74,
+            "pct_suboptimal_pickups": 3.14,
+            "pct_suboptimal_drops": 6.19,
+            "wall_bumps_by_direction": {
+              "East": 152,
+              "South": 125,
+              "North": 11
+            }
+          }
+        },
+        "stage_2_door_opened": {
+          "baseline": {
+            "pct_irrelevant": 0.0,
+            "pct_wall_bumps": 0.0,
+            "pct_suboptimal_pickups": 0.0,
+            "pct_suboptimal_drops": 0.0
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 0.0,
+            "pct_wall_bumps": 0.0,
+            "pct_suboptimal_pickups": 0.0,
+            "pct_suboptimal_drops": 0.0
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 0.0,
+            "pct_wall_bumps": 0.0,
+            "pct_suboptimal_pickups": 0.0,
+            "pct_suboptimal_drops": 0.0
+          }
+        }
+      },
+      "last_25_pct": {
+        "all_stages": {
+          "baseline": {
+            "pct_irrelevant": 53.22,
+            "pct_wall_bumps": 8.75,
+            "pct_suboptimal_pickups": 12.84,
+            "pct_suboptimal_drops": 13.22,
+            "wall_bumps_by_direction": {
+              "East": 1317,
+              "South": 3286,
+              "West": 2589,
+              "North": 3744
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 3.55,
+            "pct_wall_bumps": 0.04,
+            "pct_suboptimal_pickups": 1.14,
+            "pct_suboptimal_drops": 2.24,
+            "wall_bumps_by_direction": {
+              "East": 14,
+              "South": 23,
+              "West": 4,
+              "North": 4
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 6.75,
+            "pct_wall_bumps": 3.57,
+            "pct_suboptimal_pickups": 1.5,
+            "pct_suboptimal_drops": 1.08,
+            "wall_bumps_by_direction": {
+              "East": 850,
+              "South": 2047,
+              "West": 1242,
+              "North": 320
+            }
+          }
+        },
+        "stage_0_initial": {
+          "baseline": {
+            "pct_irrelevant": 53.24,
+            "pct_wall_bumps": 8.74,
+            "pct_suboptimal_pickups": 12.97,
+            "pct_suboptimal_drops": 13.13,
+            "wall_bumps_by_direction": {
+              "East": 1264,
+              "South": 3225,
+              "West": 2589,
+              "North": 3693
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 0.45,
+            "pct_wall_bumps": 0.04,
+            "pct_suboptimal_pickups": 0.14,
+            "pct_suboptimal_drops": 0.15,
+            "wall_bumps_by_direction": {
+              "East": 5,
+              "South": 5,
+              "West": 4,
+              "North": 1
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 6.5,
+            "pct_wall_bumps": 3.4,
+            "pct_suboptimal_pickups": 1.46,
+            "pct_suboptimal_drops": 1.03,
+            "wall_bumps_by_direction": {
+              "East": 743,
+              "South": 1922,
+              "West": 1242,
+              "North": 309
+            }
+          }
+        },
+        "stage_1_key_picked": {
+          "baseline": {
+            "pct_irrelevant": 51.5,
+            "pct_wall_bumps": 9.49,
+            "pct_suboptimal_pickups": 3.8,
+            "pct_suboptimal_drops": 19.79,
+            "wall_bumps_by_direction": {
+              "East": 53,
+              "South": 61,
+              "North": 51
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 4.7,
+            "pct_wall_bumps": 0.03,
+            "pct_suboptimal_pickups": 1.52,
+            "pct_suboptimal_drops": 3.02,
+            "wall_bumps_by_direction": {
+              "East": 9,
+              "South": 18,
+              "North": 3
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 32.46,
+            "pct_wall_bumps": 20.65,
+            "pct_suboptimal_pickups": 5.95,
+            "pct_suboptimal_drops": 5.86,
+            "wall_bumps_by_direction": {
+              "East": 107,
+              "South": 125,
+              "North": 11
+            }
+          }
+        },
+        "stage_2_door_opened": {
+          "baseline": {
+            "pct_irrelevant": 0.0,
+            "pct_wall_bumps": 0.0,
+            "pct_suboptimal_pickups": 0.0,
+            "pct_suboptimal_drops": 0.0
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 0.0,
+            "pct_wall_bumps": 0.0,
+            "pct_suboptimal_pickups": 0.0,
+            "pct_suboptimal_drops": 0.0
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 0.0,
+            "pct_wall_bumps": 0.0,
+            "pct_suboptimal_pickups": 0.0,
+            "pct_suboptimal_drops": 0.0
+          }
+        }
+      }
+    },
+    "seed_3": {
+      "full_training": {
+        "all_stages": {
+          "baseline": {
+            "pct_irrelevant": 55.34,
+            "pct_wall_bumps": 9.1,
+            "pct_suboptimal_pickups": 20.3,
+            "pct_suboptimal_drops": 13.96,
+            "wall_bumps_by_direction": {
+              "East": 8668,
+              "South": 5210,
+              "West": 14445,
+              "North": 17196
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 17.24,
+            "pct_wall_bumps": 1.4,
+            "pct_suboptimal_pickups": 5.2,
+            "pct_suboptimal_drops": 5.86,
+            "wall_bumps_by_direction": {
+              "East": 1612,
+              "South": 1059,
+              "West": 2439,
+              "North": 1901
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 57.07,
+            "pct_wall_bumps": 15.2,
+            "pct_suboptimal_pickups": 15.26,
+            "pct_suboptimal_drops": 12.94,
+            "wall_bumps_by_direction": {
+              "East": 22465,
+              "South": 25255,
+              "West": 8997,
+              "North": 19264
+            }
+          }
+        },
+        "stage_0_initial": {
+          "baseline": {
+            "pct_irrelevant": 57.39,
+            "pct_wall_bumps": 10.1,
+            "pct_suboptimal_pickups": 21.7,
+            "pct_suboptimal_drops": 14.16,
+            "wall_bumps_by_direction": {
+              "East": 7045,
+              "South": 3876,
+              "West": 12823,
+              "North": 15908
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 16.65,
+            "pct_wall_bumps": 1.65,
+            "pct_suboptimal_pickups": 4.87,
+            "pct_suboptimal_drops": 5.15,
+            "wall_bumps_by_direction": {
+              "East": 656,
+              "South": 313,
+              "West": 830,
+              "North": 890
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 62.58,
+            "pct_wall_bumps": 18.74,
+            "pct_suboptimal_pickups": 16.31,
+            "pct_suboptimal_drops": 13.27,
+            "wall_bumps_by_direction": {
+              "East": 21296,
+              "South": 24231,
+              "West": 7577,
+              "North": 18357
+            }
+          }
+        },
+        "stage_1_key_picked": {
+          "baseline": {
+            "pct_irrelevant": 47.81,
+            "pct_wall_bumps": 5.52,
+            "pct_suboptimal_pickups": 15.18,
+            "pct_suboptimal_drops": 13.22,
+            "wall_bumps_by_direction": {
+              "East": 1575,
+              "South": 1272,
+              "West": 1586,
+              "North": 1262
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 17.44,
+            "pct_wall_bumps": 1.27,
+            "pct_suboptimal_pickups": 5.33,
+            "pct_suboptimal_drops": 6.18,
+            "wall_bumps_by_direction": {
+              "East": 946,
+              "South": 731,
+              "West": 1571,
+              "North": 1009
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 39.34,
+            "pct_wall_bumps": 3.81,
+            "pct_suboptimal_pickups": 11.82,
+            "pct_suboptimal_drops": 11.84,
+            "wall_bumps_by_direction": {
+              "East": 1140,
+              "South": 1004,
+              "West": 1400,
+              "North": 902
+            }
+          }
+        },
+        "stage_2_door_opened": {
+          "baseline": {
+            "pct_irrelevant": 48.05,
+            "pct_wall_bumps": 4.21,
+            "pct_suboptimal_pickups": 15.02,
+            "pct_suboptimal_drops": 14.36,
+            "wall_bumps_by_direction": {
+              "East": 48,
+              "South": 62,
+              "West": 36,
+              "North": 26
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 29.13,
+            "pct_wall_bumps": 2.59,
+            "pct_suboptimal_pickups": 9.02,
+            "pct_suboptimal_drops": 9.54,
+            "wall_bumps_by_direction": {
+              "East": 10,
+              "South": 15,
+              "West": 38,
+              "North": 2
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 41.39,
+            "pct_wall_bumps": 3.53,
+            "pct_suboptimal_pickups": 14.26,
+            "pct_suboptimal_drops": 13.26,
+            "wall_bumps_by_direction": {
+              "East": 29,
+              "South": 20,
+              "West": 20,
+              "North": 5
+            }
+          }
+        }
+      },
+      "last_50_pct": {
+        "all_stages": {
+          "baseline": {
+            "pct_irrelevant": 59.98,
+            "pct_wall_bumps": 11.75,
+            "pct_suboptimal_pickups": 23.81,
+            "pct_suboptimal_drops": 15.01,
+            "wall_bumps_by_direction": {
+              "East": 3921,
+              "South": 2792,
+              "West": 10123,
+              "North": 12538
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 3.28,
+            "pct_wall_bumps": 0.03,
+            "pct_suboptimal_pickups": 1.11,
+            "pct_suboptimal_drops": 2.0,
+            "wall_bumps_by_direction": {
+              "East": 15,
+              "South": 17,
+              "West": 36,
+              "North": 16
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 77.12,
+            "pct_wall_bumps": 26.03,
+            "pct_suboptimal_pickups": 19.61,
+            "pct_suboptimal_drops": 15.13,
+            "wall_bumps_by_direction": {
+              "East": 19273,
+              "South": 22710,
+              "West": 6034,
+              "North": 17063
+            }
+          }
+        },
+        "stage_0_initial": {
+          "baseline": {
+            "pct_irrelevant": 60.19,
+            "pct_wall_bumps": 11.78,
+            "pct_suboptimal_pickups": 23.84,
+            "pct_suboptimal_drops": 15.1,
+            "wall_bumps_by_direction": {
+              "East": 3921,
+              "South": 2792,
+              "West": 10123,
+              "North": 12435
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 0.45,
+            "pct_wall_bumps": 0.04,
+            "pct_suboptimal_pickups": 0.13,
+            "pct_suboptimal_drops": 0.15,
+            "wall_bumps_by_direction": {
+              "East": 5,
+              "South": 8,
+              "West": 9,
+              "North": 10
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 77.33,
+            "pct_wall_bumps": 26.16,
+            "pct_suboptimal_pickups": 19.59,
+            "pct_suboptimal_drops": 15.18,
+            "wall_bumps_by_direction": {
+              "East": 19273,
+              "South": 22710,
+              "West": 6034,
+              "North": 17063
+            }
+          }
+        },
+        "stage_1_key_picked": {
+          "baseline": {
+            "pct_irrelevant": 26.52,
+            "pct_wall_bumps": 6.65,
+            "pct_suboptimal_pickups": 18.39,
+            "pct_suboptimal_drops": 0.39,
+            "wall_bumps_by_direction": {
+              "North": 103
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 4.76,
+            "pct_wall_bumps": 0.03,
+            "pct_suboptimal_pickups": 1.62,
+            "pct_suboptimal_drops": 2.97,
+            "wall_bumps_by_direction": {
+              "East": 10,
+              "South": 9,
+              "West": 27,
+              "North": 6
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 34.33,
+            "pct_wall_bumps": 0.0,
+            "pct_suboptimal_pickups": 22.36,
+            "pct_suboptimal_drops": 4.65
+          }
+        },
+        "stage_2_door_opened": {
+          "baseline": {
+            "pct_irrelevant": 0.0,
+            "pct_wall_bumps": 0.0,
+            "pct_suboptimal_pickups": 0.0,
+            "pct_suboptimal_drops": 0.0
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 0.36,
+            "pct_wall_bumps": 0.0,
+            "pct_suboptimal_pickups": 0.0,
+            "pct_suboptimal_drops": 0.36
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 0.0,
+            "pct_wall_bumps": 0.0,
+            "pct_suboptimal_pickups": 0.0,
+            "pct_suboptimal_drops": 0.0
+          }
+        }
+      },
+      "last_25_pct": {
+        "all_stages": {
+          "baseline": {
+            "pct_irrelevant": 58.25,
+            "pct_wall_bumps": 9.44,
+            "pct_suboptimal_pickups": 24.02,
+            "pct_suboptimal_drops": 16.29,
+            "wall_bumps_by_direction": {
+              "East": 908,
+              "South": 1065,
+              "West": 4073,
+              "North": 5754
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 2.8,
+            "pct_wall_bumps": 0.03,
+            "pct_suboptimal_pickups": 0.83,
+            "pct_suboptimal_drops": 1.79,
+            "wall_bumps_by_direction": {
+              "East": 8,
+              "South": 5,
+              "West": 21,
+              "North": 9
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 86.17,
+            "pct_wall_bumps": 29.14,
+            "pct_suboptimal_pickups": 21.34,
+            "pct_suboptimal_drops": 18.2,
+            "wall_bumps_by_direction": {
+              "East": 6195,
+              "South": 12642,
+              "West": 3012,
+              "North": 14579
+            }
+          }
+        },
+        "stage_0_initial": {
+          "baseline": {
+            "pct_irrelevant": 58.64,
+            "pct_wall_bumps": 9.54,
+            "pct_suboptimal_pickups": 24.08,
+            "pct_suboptimal_drops": 16.45,
+            "wall_bumps_by_direction": {
+              "East": 908,
+              "South": 1065,
+              "West": 4073,
+              "North": 5754
+            }
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 0.45,
+            "pct_wall_bumps": 0.04,
+            "pct_suboptimal_pickups": 0.11,
+            "pct_suboptimal_drops": 0.16,
+            "wall_bumps_by_direction": {
+              "East": 3,
+              "South": 2,
+              "West": 7,
+              "North": 6
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 86.72,
+            "pct_wall_bumps": 29.39,
+            "pct_suboptimal_pickups": 21.48,
+            "pct_suboptimal_drops": 18.3,
+            "wall_bumps_by_direction": {
+              "East": 6195,
+              "South": 12642,
+              "West": 3012,
+              "North": 14579
+            }
+          }
+        },
+        "stage_1_key_picked": {
+          "baseline": {
+            "pct_irrelevant": 19.92,
+            "pct_wall_bumps": 0.0,
+            "pct_suboptimal_pickups": 18.12,
+            "pct_suboptimal_drops": 0.47
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 3.95,
+            "pct_wall_bumps": 0.03,
+            "pct_suboptimal_pickups": 1.18,
+            "pct_suboptimal_drops": 2.6,
+            "wall_bumps_by_direction": {
+              "East": 5,
+              "South": 3,
+              "West": 14,
+              "North": 3
+            }
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 19.86,
+            "pct_wall_bumps": 0.0,
+            "pct_suboptimal_pickups": 5.21,
+            "pct_suboptimal_drops": 5.69
+          }
+        },
+        "stage_2_door_opened": {
+          "baseline": {
+            "pct_irrelevant": 0.0,
+            "pct_wall_bumps": 0.0,
+            "pct_suboptimal_pickups": 0.0,
+            "pct_suboptimal_drops": 0.0
+          },
+          "rs_ddqn": {
+            "pct_irrelevant": 0.68,
+            "pct_wall_bumps": 0.0,
+            "pct_suboptimal_pickups": 0.0,
+            "pct_suboptimal_drops": 0.68
+          },
+          "lp_ddqn": {
+            "pct_irrelevant": 0.0,
+            "pct_wall_bumps": 0.0,
+            "pct_suboptimal_pickups": 0.0,
+            "pct_suboptimal_drops": 0.0
+          }
+        }
+      }
+    }
+  }
+}
