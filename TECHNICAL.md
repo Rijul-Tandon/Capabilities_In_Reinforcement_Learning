@@ -523,7 +523,7 @@ penalty network between them:
 | Network | Environment and replay buffer | Trained on | Role |
 |---|---|---|---|
 | critic $Q^c$ | its own: it chooses its own epsilon-greedy actions | the **original** reward, exactly as the baseline | judges the actor's steps; never sees a penalty or a transition of the actor, so neither can damage it |
-| penalty network $q_\eta$ | the states of batches of the actor's buffer | the critic's value of the actions the actor takes under its penalties | gives every transition a score; the penalty of the action is $-1$ times the sigmoid of that score |
+| penalty network $q_\eta$ | the states of batches of the actor's buffer | the critic's value of the actions the actor takes under its penalties | gives every transition a score; the penalty of the action is $-1$ times that score (two more terms of the loss keep the scores in $[0, 1]$ and at 1 where the action changed nothing) |
 | actor $Q_\theta$ | its own; the buffer stores the shaped reward and is emptied when the penalties change | the shaped reward $r + \text{penalty}(s, s')$ | the agent that is evaluated, $a = \arg\max_a Q_\theta(s, a)$: the reward-shaped agent with the network's penalty in place of the fixed rule |
 
 The critic is the baseline agent trained in parallel: one run of this agent takes two environment steps per
@@ -574,29 +574,36 @@ z' = ReLU(LayerNorm(Linear(64)(s')))       the latent of s', from the SAME first
   the scores small (results below, measured with the layers of that date).
 - **No skip connection.** A second hidden layer whose output was added to its input was in the network on
   2026-12-20 (on 2026-12-19 only on grids with a side above 10) and was taken out on 2026-12-21, on every grid
-  size: the actor and the scores were the same with it (results below). The sigmoid below comes after the output
-  layer, so no skip connection goes around it: where a score is far from 0 the slope of the sigmoid,
+  size: the actor and the scores were the same with it (results below). A sigmoid came after the output layer
+  then, so no skip connection went around it: where a score is far from 0 the slope of the sigmoid,
   $\sigma(z)(1 - \sigma(z))$, is close to 0 and multiplies the whole gradient of that score.
 - The layers below the output start as the Q-network's do. The output layer starts with zero weights and the bias
-  `PENALTY_INITIAL_SCORE` $= -2$, so all scores are equal at first.
+  `PENALTY_INITIAL_SCORE` $= 0.12$, so all scores are equal at first.
 
-**From scores to penalties** (`penalties_of_all_actions`). A sigmoid turns the score of each action, on its own,
-into a penalty size; the penalty is `PENALTY` $= -1$ times it:
+**From scores to penalties** (`penalties_of_all_actions`; since 2026-12-22). The score of an action is its penalty
+size, and the penalty is `PENALTY` $= -1$ times it. No sigmoid follows the output layer:
 
-$$q_\eta(s, a) = \sigma\big(z_\eta(s, s'_a)\big) = \frac{1}{1 + \exp\big(-z_\eta(s, s'_a)\big)} \in (0, 1), \qquad \text{penalty}_\eta(s, s'_a) = -\,q_\eta(s, a) \in (-1, 0)$$
+$$q_\eta(s, a) = z_\eta(s, s'_a), \qquad \text{penalty}_\eta(s, s'_a) = -\,q_\eta(s, a)$$
 
 An action never taken in the state (its $s'_a$ is not in the transition table below) has penalty 0.
 
+- **The range is set by the loss, not by the network.** A term of the penalty network's loss
+  ([8.3](#83-the-three-updates)) grows with the square of how far a score lies outside $[0, 1]$. Nothing clamps
+  the penalty itself, so it can leave $[-1, 0]$ by as much as that term allows.
 - **Each action on its own.** The sizes of a state are not tied to each other and need not add up to anything:
   all of them can be near 0 (no action of that state is penalised), or all near 1.
-- **The start.** Every score starts at `PENALTY_INITIAL_SCORE` $= -2$ (the bias of the output layer, whose weights
-  start at zero), so every size starts at $\sigma(-2) = 0.12$: a small step cost, the same for every action, which
-  does not change which action is best. With the default bias, about 0, every penalty would start at $-0.5$.
-- **The level is not set by the loss.** The objective of [8.3](#83-the-three-updates) only sees the differences
-  between the penalties of a state ("No regularisation term" there).
+- **The start.** Every score starts at `PENALTY_INITIAL_SCORE` $= 0.12$ (the bias of the output layer, whose
+  weights start at zero): a small step cost, the same for every action, which does not change which action is
+  best. It is the size every penalty started at under the sigmoid, $\sigma(-2)$.
+- **The level.** The objective of [8.3](#83-the-three-updates) only sees the differences between the penalties of
+  a state; the bound term and the revision term there are what hold their level.
 
-There is no weight, no threshold and no rounding. The penalty of a step depends on its own score alone; $s'_a$ of
-the other known actions is still looked up when the step is stored, for the snapshot plot.
+(From 2026-12-17 to 2026-12-21 a sigmoid turned each score into the size, $q = \sigma(z) \in (0, 1)$, every score
+started at $-2$, and the loss was the critic's value alone. The local runs below, up to the pre-training, were
+made with it; where they say "size" they mean $\sigma(z)$.)
+
+The penalty of a step depends on its own score alone; $s'_a$ of the other known actions is still looked up when
+the step is stored, for the snapshot plot.
 
 **First local runs, still without layer normalisation** (DoorKey 6x6, fixed layout, seeds 1 to 3, 200,000 steps,
 2026-12-18; figure, table and scripts in `plots/sigmoid_penalty_6x6_20261218/`):
@@ -774,6 +781,48 @@ pre-training, and 54 to 58% of the pairs cross 0.5 afterwards.
   nothing (size 0.08) but reached the goal. The runs do not show whether the pre-training makes the failure more
   likely; they show that it does not prevent it.
 
+**No sigmoid, with the bound term and the revision term** ([8.3](#83-the-three-updates); 2026-12-22; the same
+setting and seeds; tables, scripts and figures in `plots/penalty_bound_revision_20261222/`). The first column is
+the pre-trained network with the sigmoid, the second column of the table above. Scores and sizes are the same
+number in the new version.
+
+| DoorKey 6x6, seeds 1 / 2 / 3 | sigmoid, pre-trained (2026-12-21) | no sigmoid, bound and revision terms (in the code) |
+|---|---|---|
+| episodes that reach the goal, last quarter | 1.000 / **0.000** / 0.999 | 1.000 / 1.000 / 1.000 |
+| steps per episode, last quarter | 13.2 / 360 / 14.8 | 13.2 / 15.2 / 14.2 |
+| share of the actor's steps that change nothing, last quarter | 0.004 / 0.954 / 0.046 | 0.004 / 0.008 / 0.007 |
+| logged penalty size of the actor's steps that change nothing, last quarter | 0.98 / 0.005 / 0.075 | 1.000 / 1.002 / 1.001 |
+| logged penalty size of its steps that change the state, last quarter | 0.004 / 0.284 / 0.004 | $-0.034$ / $-0.024$ / $-0.026$ |
+| mean score right after the pre-training: pairs that change nothing, the others | | 0.98, $-0.01$ / 0.98, $-0.01$ / 1.00, 0.01 |
+| final score of the pairs that change nothing: mean, lowest | | 1.00, 0.98 / 1.00, 1.00 / 1.00, 0.99 |
+| final score of the pairs that change the state: mean, share above 0.5 | 0.59 to 0.60 (size) | 0.53, 0.53 / 0.51, 0.50 / 0.52, 0.51 |
+| final scores, lowest and highest over the seeds | $-9$, $+6$ | $-0.12$, $+1.05$ |
+| final scores outside $[0, 1]$ by more than 0.05 | | 0.018 / 0.011 / 0.007 |
+| mean change of a score between the pre-training and the end | 5.1 / 4.9 / 5.2 | 0.30 / 0.29 / 0.29 |
+| states in which the critic's best action is free (score below 0.5), and is the only free one | | 0.97, 0.78 / 0.95, 0.65 / 0.97, 0.66 |
+| free actions among the pairs that change nothing | | 0 of 292 / 0 of 359 / 0 of 360 |
+
+On Empty-Random 6x6 the agent gives 1.000 / 1.000 / 1.000 with 5.1 / 3.0 / 7.1 steps per episode, as before; its
+pairs that change nothing end at 1.00 and those that change the state at 0.60 to 0.62 on average. A second check
+with 100,000 steps on DoorKey 6x6 had the baseline beside it (`baseline_100000_steps.txt`): goal rate 1.000 / 0.994
+/ 1.000 with 13.2 / 17.6 / 14.2 steps per episode, against 1.000 / 1.000 / 1.000 with 13.1 / 15.3 / 14.2 for the
+baseline; on seed 2 the actor still made 4.5% of its steps without changing the state (baseline 1.0%).
+
+- **The revision term keeps the pre-trained rule.** No stored pair that changes nothing ends below 0.98, and the
+  actor's own steps that change nothing are logged at 1.00 from the first penalty turn to the end. With the
+  sigmoid the turns had taken such pairs to 0.00.
+- **The bound term keeps the range.** The scores end between $-0.12$ and $1.05$, and 1 to 2% of the pairs lie
+  outside $[0, 1]$ by more than 0.05. A score outside is where the pull of the bound term equals that of $V$: the
+  steps the actor takes end at about $-0.03$, a bonus of 0.03 per step.
+- **The turns still draw the critic's greedy policy with the pairs that change the state.** These split into two
+  groups, near 0 and near 1 (the score panel of the penalty-network figures): in 95 to 97% of the states the
+  critic's best action is free, and in 65 to 78% it is the only free action, although 2.6 actions per state change
+  it. A move the critic values below the actor's average choice is pushed up until the bound term stops it at 1.
+  The new terms do not change this; they change what happens to the actions that change nothing.
+- **Seed 2 reaches the goal.** Its failure of 2026-12-21 needed `pickup` and `toggle` freed in a state where they
+  change nothing, which the revision term now prevents for every stored pair. Three seeds on one layout do not
+  show that no other failure is left.
+
 Two rules that tie the actions of a state together came before the sigmoid:
 
 - Until 2026-12-17 the scores were rescaled, the smallest of a state to size 0 and the largest to 1:
@@ -815,16 +864,17 @@ Both agents act in their own environment at every step of every phase, with the 
   `PENALTY_PRETRAIN_UPDATES` $= 200$ supervised gradient steps. The data are the (state, action) pairs of the
   transition table, so every pair the two agents made in the warm-up, in batches of 128. The label is the rule of
   the reward-shaped agent, $y = 1$ where the action changed nothing ($s' = s$) and $y = 0$ where it changed the
-  state, and the loss is the binary cross-entropy between the penalty size and the label:
+  state, and the loss is the squared difference between the score and the label (since 2026-12-22; with the
+  sigmoid it was the binary cross-entropy between $\sigma(z_\eta)$ and $y$):
 
-  $$L_{\text{pre}} = -\big[\,y \log \sigma(z_\eta) + (1 - y) \log\big(1 - \sigma(z_\eta)\big)\big]$$
+  $$L_{\text{pre}} = (z_\eta - y)^2$$
 
   The turns then start from the manual penalty instead of from equal penalties and change it from there. The
-  labels 0 and 1 are never reached, so more steps only push the scores further from 0: in a test on saved
-  transition tables (DoorKey 6x6 and 20x20, Empty-Random 6x6) 98 to 100% of the pairs were on the right side of
-  size 0.5 after 200 steps, with about 40% of the DoorKey scores beyond $\pm 4.6$ (slope of the sigmoid below
-  0.01); after 500 steps more than 90% were beyond it. The network is saved at that moment as
-  `penalty_net_pretrained.pt`. With `--load-model` there is no pre-training.
+  network is saved at that moment as `penalty_net_pretrained.pt`. With `--load-model` there is no pre-training.
+  (With the sigmoid the labels 0 and 1 were never reached, so more steps only pushed the scores further from 0:
+  in a test on saved transition tables, DoorKey 6x6 and 20x20 and Empty-Random 6x6, 98 to 100% of the pairs were
+  on the right side of size 0.5 after 200 steps, with about 40% of the DoorKey scores beyond $\pm 4.6$, where the
+  slope of the sigmoid is below 0.01. The squared difference has its minimum at the label itself.)
 - **Start of an actor turn.** The penalties the actor will learn are fixed as a snapshot $\eta^-$ of the penalty
   network, and the actor's replay buffer is **emptied**: every transition in it was stored with the previous
   penalties. The actor keeps its weights, its target network and its optimizer, and takes its first update of the
@@ -889,16 +939,39 @@ action it then takes is what the network maximises. In three steps:
 The gradient of $V$ with respect to the penalty of one action is, up to the factor $1/B$,
 $\pi_\eta(a \mid s) \, \big(Q^c(s, a) - \sum_b \pi_\eta(b \mid s) Q^c(s, b)\big)$:
 the penalty of an action the critic values above the actor's average choice moves towards 0, that of an action
-below it towards $-1$ (each through its own score and the sigmoid of 8.1). Every action of the state takes part, whichever one the actor actually took.
+below it away from 0 (each through its own score). Every action of the state takes part, whichever one the actor actually took.
 
-The loss is $L_{\text{penalty}}(\eta) = -V(\eta)$ and nothing else.
+The loss has three terms (since 2026-12-22; until then it was $-V(\eta)$ alone):
 
-**No regularisation term.** The policy softmax $\pi_\eta$ does not change when all actions of a state get the same
-penalty, so $V$ does not see the common level of the penalties of a state, only their differences. With the per-action
-sigmoid of [8.1](#81-the-penalty-network-and-the-transition-table) nothing sets that level: it is where the scores
-start ($-0.12$) plus whatever the gradient above and the network's generalisation add, and it can end with no
+$$L_{\text{penalty}}(\eta) = -V(\eta) + \lambda_{\text{bound}} \, L_{\text{bound}}(\eta) + \lambda_{\text{rev}} \, L_{\text{rev}}(\eta)$$
+
+- *The bound term* keeps the scores in $[0, 1]$, the job the sigmoid did. It is the square of how far a score lies
+  outside that range, averaged over the scored (state, action) pairs of the batch (the actions whose $s'_a$ is
+  known):
+
+  $$L_{\text{bound}} = \operatorname{mean}\Big[\max(0, -z_\eta)^2 + \max(0, z_\eta - 1)^2\Big]$$
+
+  A score inside $[0, 1]$ gets no gradient from it; a score outside is pulled back with a force that grows with
+  its distance, against the gradient of $V$. `PENALTY_BOUND_WEIGHT` $= \lambda_{\text{bound}} = 1$.
+- *The revision term* keeps the rule of the pre-training, which $V$ alone lets fade over the turns. Whenever one
+  of the two agents makes a (state, action) pair for the first time and the action changed nothing ($s' = s$), the
+  transition table keeps the pair in a list. Every gradient step of the penalty network draws a batch of 128 from
+  that list (all such pairs so far, not only those of the warm-up) and adds the squared difference of their scores
+  to 1:
+
+  $$L_{\text{rev}} = \operatorname{mean}\big[(z_\eta(s, s) - 1)^2\big]$$
+
+  `PENALTY_REVISION_WEIGHT` $= \lambda_{\text{rev}} = 1$. The pairs that changed the state are not revised: their
+  label 0 was only the starting point, and $V$ is free to move them.
+
+The column `penalty_loss` of `metrics.csv` is the sum of the three terms.
+
+**The level of the penalties.** The policy softmax $\pi_\eta$ does not change when all actions of a state get the same
+penalty, so $V$ does not see the common level of the penalties of a state, only their differences. Under the per-action
+sigmoid (2026-12-17 to 21) nothing set that level: it was where the scores
+started ($-0.12$) plus whatever the gradient above and the network's generalisation added, and it could end with no
 transition penalised (the agent is the baseline) or with every transition penalised alike (a step cost, the
-baseline again). The two rules the sigmoid replaced on 2026-12-17 set the level by construction (the rescaling:
+baseline again). The bound and revision terms now hold it from both sides. The two rules the sigmoid replaced on 2026-12-17 set the level by construction (the rescaling:
 smallest 0, largest $-1$; the softmax: the penalties of a state sum to $-1$). Regularisation terms were tried before
 the rescaling on 2026-12-09 / 10 and taken out before any GitHub run: on the share of penalised actions,
 $m (1 - m)$; on the norm of the penalties, $(\lVert P \rVert_2 / \sqrt{N} - 0.577)^2$; on a small variance,
@@ -963,8 +1036,8 @@ of 3 inputs can be seen; the heights therefore do not compare the sizes of the p
 The penalty figure has one more panel, for the gradient that the units cannot show: the score of every (state,
 action) pair right after the pre-training (`penalty_net_pretrained.pt`) against its score at the end of training
 (`penalty_net.pt`). A point on the dashed diagonal was not changed by the turns. The grey area is where a score is
-beyond $\pm 4.6$, so where the slope of the sigmoid is below 0.01; the title gives the share of the pairs there at
-both moments.
+outside $[0, 1]$, the range the bound term of the loss keeps it in; the title gives the share of the pairs outside
+it by more than 0.05 at both moments.
 
 ---
 
@@ -1030,6 +1103,40 @@ LunarLander).
 - `--agent ddqn_baseline` runs the same Double DQN on 18 actions without VQ-VAE and penalty.
   [`src/dqn_atari_baseline.py`](src/dqn_atari_baseline.py) is the conventional benchmark on the game's minimal
   action set.
+
+**Grid and events** ([`vqvae_discrete_grid.ipynb`](vqvae_discrete_grid.ipynb), run locally; no agent and no
+penalty). Part I of the newer design in `plots/architecture/VQ-VAE_masking_architecture.drawio.xml`: a VQ-VAE in
+which the frame keeps its layout and every cell gets a code of its own (codebook 1), and an event layer after it
+that turns the whole grid into one event id (codebook 2), the discrete state.
+
+- Data: 20,000 steps of a random policy on Demon Attack (18 actions, frame skip 4, greyscale 84×84, seed 1),
+  collected once and saved with the actions, rewards and episode ends in
+  `data/demon_attack/random_policy_20000_steps_seed1.npz`; later runs load the file. The last 2,000 frames are
+  held out as test frames.
+- Encoder: one 3×3 convolution to 16 channels, no pooling, so the grid has one cell per pixel (`CELL_SIZE = 1`;
+  2 gives 42×42 cells). Codebook 1: $K = 64$ vectors of dimension 16. Decoder: one 3×3 transposed convolution
+  without a sigmoid (a single layer followed by a sigmoid cannot give back the gray levels: error on the sprites
+  20 gray levels against 11.5).
+- Stage 1, the cell level: the VQ-VAE loss above, with the reconstruction term (the task term of the diagram needs
+  the agent). Codebook 1 starts from the encoder outputs of 64 different cells of the training frames; with the
+  uniform start only 3 of the 64 codes stay in use, because 86% of the cells are black background. Adam, batch of
+  8 frames, learning rate 0.001 falling linearly to 0, 2 epochs.
+- Event layer: $z_q$ is averaged over blocks of 6×6 cells (`POOL_SIZE`), which gives $g \in \mathbb{R}^{16 \times 14 \times 14}$;
+  the nearest of the $N = 256$ entries of codebook 2 is the event. An event decoder (one transposed convolution,
+  kernel and stride 6) draws the frame from that entry alone.
+- Stage 2, the event level: reconstruction from the event + codebook-2 loss, 1 epoch, with the encoder and
+  codebook 1 frozen. Codebook 2 starts from the pooled grids of 256 different training frames. Trained together
+  with the cell level (from the start, or after stage 1 with learning rates 0.001 and 0.0001), every frame fell
+  on one event within 50 to 250 steps: the background vector of codebook 1 keeps moving, only the chosen entries
+  of codebook 2 follow it, and 86% of every grid is background. Without the averaging over blocks the same
+  happens, and two frames whose sprites are one pixel apart are as far from each other as unrelated frames.
+- Result on the test frames: 60 of 64 codes and 182 of 256 events in use (all 256 over the 20,000 frames), the
+  largest event holds 5.3% of the frames. Reconstruction error over the pixels that are not background: 11.9 gray
+  levels from the grid, 32.3 from the event (their mean level is 54: an event keeps the ground, the block the
+  ship is in and faint enemies, not the sprites).
+- Transitions: the event stays the same, $e_{t+1} = e_t$, in 54% of the random-policy steps (45% on the test
+  frames): 56 to 62% for the actions that do not move the ship (NOOP, FIRE, UP, DOWN, UPFIRE, DOWNFIRE), 48 to 53%
+  for those that do, with UPLEFTFIRE (56%) as the exception.
 
 In all penalised agents the logs report the original reward; the penalty changes only the reward used for
 learning.
@@ -1365,6 +1472,7 @@ without the VQ-VAE ones, in `results/minatar_<game>__<agent>__<seed>__<timestamp
 | `src/evaluate_goal_navigation.py` | navigation test of the trained baseline agents: the goal is moved to every free cell ([section 6](#6-the-q-network-and-the-training-loop)) |
 | `src/architecture_diagram.py` | draws the architecture figure of the VQ-VAE agent |
 | `src/continuous_to_discrete_state*.ipynb` | notebooks exploring VQ-VAE discretisation |
+| `vqvae_discrete_grid.ipynb`, `data/demon_attack/` | notebook: a VQ-VAE with an event layer that turns a Demon Attack frame into a grid of code ids and then into one event id ([section 9.1](#91-vq-vae-penalty-for-continuous-states-and-pixels)), and the frames it collects once |
 | `.github/workflows/` | the nine workflows of [section 10](#10-github-workflows-and-the-hpc-launcher) |
 | `requirements.txt`, `requirements_atari.txt`, `requirements_minatar.txt` | dependencies of the MiniGrid, Atari and MinAtar scripts |
 | `hpc/ozstar/` | SLURM scripts for the Atari runs |

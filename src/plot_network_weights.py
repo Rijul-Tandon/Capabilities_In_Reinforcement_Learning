@@ -22,9 +22,6 @@ from dqn_common import HIDDEN_SIZE, QNetwork, TransitionPenaltyNetwork, action_n
 MAX_ROWS_DRAWN = 1000           # rows of an activity map; a run with more states (or pairs) is drawn with every k-th one
 INACTIVE_COLOR = "#b0b0b0"      # the column of a unit that is 0 in every state
 MIN_PART_SHARE = 0.07           # least share of a weights map's height that one part of the input gets; a part of 3 inputs would otherwise be a thin line
-# Beyond a score of +-4.6 the slope of the sigmoid, sigmoid(score) * (1 - sigmoid(score)), is below 0.01: the penalty
-# size is below 0.01 or above 0.99, and the gradient that reaches the score is multiplied by less than 0.01.
-SATURATED_SCORE = 4.6
 CHANGES_STATE_COLOR = "#257de0"     # (state, action) pairs whose action changes the state
 CHANGES_NOTHING_COLOR = "#f47230"   # pairs whose action changes nothing (s' = s): label 1 of the pre-training
 # written under the title of both figures: how to read the blocks of rows of a weights map
@@ -242,26 +239,30 @@ def main():
 
         # The score of every pair right after the pre-training (x) against its score at the end of training (y).  A
         # point on the diagonal was not changed by the turns.
-        # Share of the pairs whose score is where the sigmoid passes almost no gradient, at both moments
-        saturated_after_pretraining = float((np.abs(pretrained_scores) > SATURATED_SCORE).mean())
-        saturated_at_the_end = float((np.abs(final_scores) > SATURATED_SCORE).mean())
+        # The score is the penalty size, and the bound term of the loss keeps it in [0, 1].
+        # Share of the pairs whose score lies outside [0, 1] by more than 0.05, at both moments
+        outside_after_pretraining = float(((pretrained_scores < -0.05) | (pretrained_scores > 1.05)).mean())
+        outside_at_the_end = float(((final_scores < -0.05) | (final_scores > 1.05)).mean())
         score_axis = figure.add_subplot(grid[1, 2])
-        score_limit = 1.05 * max(np.abs(pretrained_scores).max(), np.abs(final_scores).max(), SATURATED_SCORE + 1)
-        # grey: one of the two scores is beyond +-SATURATED_SCORE; the white square in the middle is where neither is
+        lowest_score = min(pretrained_scores.min(), final_scores.min(), -0.2)
+        highest_score = max(pretrained_scores.max(), final_scores.max(), 1.2)
+        margin = 0.05 * (highest_score - lowest_score)
+        # grey: one of the two scores is outside [0, 1]; the white square is where both are inside
         score_axis.set_facecolor("#ececec")
-        score_axis.fill_between([-SATURATED_SCORE, SATURATED_SCORE], -SATURATED_SCORE, SATURATED_SCORE, color="white", zorder=1)
-        score_axis.plot([-score_limit, score_limit], [-score_limit, score_limit], color="#555555", linewidth=1, linestyle="--", zorder=2)
+        score_axis.fill_between([0, 1], 0, 1, color="white", zorder=1)
+        score_axis.plot([lowest_score - margin, highest_score + margin], [lowest_score - margin, highest_score + margin],
+                        color="#555555", linewidth=1, linestyle="--", zorder=2)
         score_axis.scatter(pretrained_scores[~changes_nothing], final_scores[~changes_nothing], s=22, color=CHANGES_STATE_COLOR, alpha=0.7,
                            edgecolors="white", linewidths=0.4, zorder=3, label=f"action changes the state ({int((~changes_nothing).sum())} pairs)")
         score_axis.scatter(pretrained_scores[changes_nothing], final_scores[changes_nothing], s=22, color=CHANGES_NOTHING_COLOR, alpha=0.7,
                            edgecolors="white", linewidths=0.4, zorder=3, label=f"action changes nothing ({int(changes_nothing.sum())} pairs)")
-        score_axis.set_xlim(-score_limit, score_limit)
-        score_axis.set_ylim(-score_limit, score_limit)
-        score_axis.set_xlabel("score right after the pre-training")
-        score_axis.set_ylabel("score at the end of training")
+        score_axis.set_xlim(lowest_score - margin, highest_score + margin)
+        score_axis.set_ylim(lowest_score - margin, highest_score + margin)
+        score_axis.set_xlabel("score (= penalty size) right after the pre-training")
+        score_axis.set_ylabel("score (= penalty size) at the end of training")
         score_axis.set_title(f"Score of each of the {num_pairs} (state, action) pairs; dashed line: no change\n"
-                             f"grey: slope of the sigmoid below 0.01 (score beyond ±{SATURATED_SCORE}):\n"
-                             f"{100 * saturated_after_pretraining:.0f}% of the pairs after the pre-training, {100 * saturated_at_the_end:.0f}% at the end of training",
+                             f"grey: outside [0, 1], where the bound term of the loss pulls the score back\n"
+                             f"outside by more than 0.05: {100 * outside_after_pretraining:.0f}% of the pairs after the pre-training, {100 * outside_at_the_end:.0f}% at the end",
                              fontsize=10, loc="left")
         # below the panel, so that it covers no point
         score_axis.legend(loc="upper center", bbox_to_anchor=(0.5, -0.13), ncol=2, fontsize=9, frameon=False)
@@ -277,7 +278,9 @@ def main():
         plt.close(figure)
         print(f"[plot_network_weights] seed {seed} Penalty latent       {int(latent_active.sum()):3d} of {len(latent_active)} units active")
         print(f"[plot_network_weights] seed {seed} Penalty hidden layer {int(hidden_active.sum()):3d} of {len(hidden_active)} units active")
-        print(f"[plot_network_weights] seed {seed} Penalty scores beyond +-{SATURATED_SCORE}: {saturated_after_pretraining:.3f} of the pairs after the pre-training, {saturated_at_the_end:.3f} at the end")
+        print(f"[plot_network_weights] seed {seed} Penalty scores outside [0, 1] by more than 0.05: {outside_after_pretraining:.3f} of the pairs after the pre-training, {outside_at_the_end:.3f} at the end")
+        print(f"[plot_network_weights] seed {seed} Penalty scores at the end: {final_scores[changes_nothing].mean():.3f} on average for the pairs that change nothing, "
+              f"{final_scores[~changes_nothing].mean():.3f} for the others; lowest {final_scores.min():.3f}, highest {final_scores.max():.3f}")
         print(f"[plot_network_weights] wrote {figure_path}")
 
 

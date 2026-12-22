@@ -147,14 +147,19 @@ def plot_training_curves(env_id, runs_by_agent, learned_runs, learned_label, plo
     bin_edges = np.linspace(0, last_step + 1, num_bins + 1)     # + 1 so that the last logged step falls inside the last bin
 
     if learned_runs:
-        # The penalty size (0 to 1: the sigmoid of the score; the penalty of a transition is -1 times it), averaged
+        # The penalty size (the network's score, kept in 0 to 1 by its loss; the penalty of a transition is -1 times it), averaged
         # over the agent's recent transitions that changed nothing, its recent moving ones and those made by a greedy choice
         fig, ax = plt.subplots(figsize=(7, 4))
         plot_curve_over_seeds(ax, learned_runs, "metrics", "penalty_stuck", bin_edges, "#d62728", "transitions that changed nothing")
         plot_curve_over_seeds(ax, learned_runs, "metrics", "penalty_move", bin_edges, "#2ca02c", "moving transitions")
         plot_curve_over_seeds(ax, learned_runs, "metrics", "penalty_greedy", bin_edges, "#9467bd", "transitions the agent chose greedily")
         draw_phase_lines(ax, learned_runs)
-        ax.set_ylim(-0.02, 1.02)
+        # MiniGrid: the size is the score itself and can lie a little outside [0, 1] (only the loss holds it there),
+        # so the axis covers 0 to 1 and grows with the curves; the two thin lines mark 0 and 1
+        ax.axhline(0.0, color="#b0b0b0", lw=0.8, zorder=0)
+        ax.axhline(1.0, color="#b0b0b0", lw=0.8, zorder=0)
+        lowest_drawn, highest_drawn = ax.get_ylim()
+        ax.set_ylim(min(lowest_drawn, -0.02), max(highest_drawn, 1.02))
         ax.legend(loc="best", fontsize=8)
         style_axes(ax, "Training step", "penalty size (0 = none, 1 = full penalty)", f"{learned_label}: the learned penalty\n{env_id}")
         fig.tight_layout()
@@ -332,7 +337,7 @@ def plot_penalty_map(env_id, run_title, file_tag, ratings, agent_action_names, w
 
     fig.subplots_adjust(left=0.02, right=0.90, bottom=0.06, top=0.86, wspace=0.04, hspace=0.10)      # top: room for the four title lines; bottom: for the two legend lines
     colour_bar = fig.colorbar(plt.cm.ScalarMappable(cmap=colour_map, norm=plt.Normalize(0, 1)), cax=fig.add_axes([0.92, 0.25, 0.018, 0.45]))
-    colour_bar.set_label("penalty size  (penalty in the reward = -1 x size; the sigmoid of the action's score)", fontsize=9)
+    colour_bar.set_label("penalty size  (penalty in the reward = -1 x size; the action's score)", fontsize=9)
     colour_bar.set_ticks([0, 0.5, 1])
     fig.suptitle(f"{env_id}\nlearned penalty of each action, {run_title}\n{subtitle}", fontsize=11, fontweight="bold")
     fig.text(0.46, 0.012, "arrow = forward   bar = forward, blocked   triangle = turn to that side   diamond = pickup   square = toggle\n"

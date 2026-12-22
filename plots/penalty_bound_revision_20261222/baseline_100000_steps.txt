@@ -1,0 +1,11 @@
+DoorKey 6x6, fixed layout, 100,000 steps (the folder check/ of scripts/run_bound_revision.sh): the baseline against
+the learned-penalty agent.  Last quarter of training; "95% at" = first step at which 95 of the last 100 episodes
+reached the goal; "lowest" = lowest goal rate over 100 episodes after the first quarter.
+
+agent                 seed  goal rate  steps/episode  95% at  lowest  share of steps that change nothing
+ddqn_baseline            1      1.000           13.1   21206    1.00  0.0035
+ddqn_baseline            2      1.000           15.3   32140    0.32  0.0104
+ddqn_baseline            3      1.000           14.2   25814    0.84  0.0046
+ddqn_learned_penalty     1      1.000           13.2   21090    1.00  0.0043
+ddqn_learned_penalty     2      0.994           17.6   29555    0.57  0.0448
+ddqn_learned_penalty     3      1.000           14.2   25171    0.93  0.0051

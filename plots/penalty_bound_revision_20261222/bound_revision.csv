@@ -1,0 +1,10 @@
+env_id,total_timesteps,seed,goal_rate_last_quarter,steps_per_episode_last_quarter,first_step_goal_rate_095,lowest_goal_rate_after_warm_up,share_of_steps_that_change_nothing_last_quarter,penalty_size_stuck_last_quarter,penalty_size_move_last_quarter,table_pairs,table_pairs_that_change_nothing,pretrained_score_pairs_that_change_nothing,pretrained_score_pairs_that_change_the_state,final_score_pairs_that_change_nothing,lowest_final_score_pairs_that_change_nothing,final_score_pairs_that_change_the_state,share_of_changing_pairs_with_final_score_above_05,lowest_score,highest_score,share_of_pairs_outside_0_1_by_more_than_005,mean_score_change_since_pretraining
+MiniGrid-DoorKey-6x6-v0,200000,1,1.0,13.2,27004.0,0.98,0.0041,1.0,-0.034,600,292,0.977,-0.008,0.997,0.983,0.533,0.532,-0.1,1.04,0.018,0.295
+MiniGrid-DoorKey-6x6-v0,200000,2,1.0,15.2,41830.0,0.94,0.0077,1.002,-0.024,759,359,0.984,-0.011,1.005,1.001,0.508,0.498,-0.08,1.04,0.011,0.29
+MiniGrid-DoorKey-6x6-v0,200000,3,1.0,14.2,34367.0,0.81,0.0068,1.001,-0.026,760,360,1.0,0.006,1.001,0.991,0.521,0.505,-0.12,1.05,0.007,0.289
+MiniGrid-Empty-Random-6x6-v0,200000,1,1.0,5.1,23298.0,1.0,0.0006,1.001,-0.019,180,14,1.0,0.0,1.001,0.999,0.611,0.602,-0.08,1.04,0.017,0.574
+MiniGrid-Empty-Random-6x6-v0,200000,2,1.0,3.0,22316.0,0.99,0.0011,1.002,-0.019,180,14,1.0,-0.0,1.004,1.001,0.615,0.608,-0.1,1.07,0.044,0.576
+MiniGrid-Empty-Random-6x6-v0,200000,3,1.0,7.1,24308.0,1.0,0.0004,1.0,-0.021,180,14,1.0,-0.0,0.998,0.997,0.595,0.602,-0.1,1.03,0.017,0.563
+MiniGrid-DoorKey-6x6-v0,100000,1,1.0,13.2,21090.0,1.0,0.0043,1.002,-0.026,593,288,0.968,-0.013,1.001,0.996,0.492,0.482,-0.07,1.04,0.005,0.282
+MiniGrid-DoorKey-6x6-v0,100000,2,0.994,17.6,29555.0,0.57,0.0448,1.0,0.03,751,354,0.979,0.009,1.004,0.994,0.495,0.494,-0.11,1.07,0.023,0.287
+MiniGrid-DoorKey-6x6-v0,100000,3,1.0,14.2,25171.0,0.93,0.0051,1.0,-0.026,760,360,0.986,0.001,1.001,0.999,0.506,0.505,-0.17,1.08,0.02,0.284

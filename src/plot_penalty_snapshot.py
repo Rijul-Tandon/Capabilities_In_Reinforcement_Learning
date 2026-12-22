@@ -1,6 +1,6 @@
 """Snapshot of the learned penalty from the middle of training, for one seed of one environment (MiniGrid or MinAtar):
 a few states of one episode of the actor, each drawn as a picture of the grid, with the penalty size of every action in
-that state beside it and the raw score it comes from.  Reads penalty_snapshot.npz."""
+that state beside it (MinAtar: and the raw score it comes from).  Reads penalty_snapshot.npz."""
 
 import argparse
 from pathlib import Path
@@ -45,7 +45,7 @@ def main():
     greedy = snapshot["greedy"]                 # (steps,): False where that action was a random one
     known = snapshot["known"]                   # (steps, num_actions): False where s'_a was not known yet (MiniGrid only)
     raw_scores = snapshot["raw_scores"]         # (steps, num_actions): the penalty network's scores
-    penalty_sizes = snapshot["penalty_sizes"]   # (steps, num_actions): the sigmoid of each score: the penalty sizes, 0 to 1
+    penalty_sizes = snapshot["penalty_sizes"]   # (steps, num_actions): the penalty sizes: the scores, with 0 for an unknown s'_a
     action_names = snapshot["action_names"]
     if len(actions) == 0:
         print(f"The snapshot of {run_dir} is empty (no episode started in the second half of training)")
@@ -96,13 +96,18 @@ def main():
         bar_colors = [TAKEN_COLOR if action == actions[step] else OTHER_COLOR for action in range(num_actions)]
         bar_axis.barh(range(num_actions), bar_lengths, color=bar_colors)
         for action in range(num_actions):
-            if known[step, action]:
+            if known[step, action] and np.isclose(penalty_sizes[step, action], raw_scores[step, action]):
+                # MiniGrid: the score is the penalty size itself (no sigmoid), so one number is enough
+                label = f"{penalty_sizes[step, action]:.2f}"
+            elif known[step, action]:
+                # MinAtar: the size is the sigmoid of the raw score
                 label = f"{penalty_sizes[step, action]:.2f}   (raw {raw_scores[step, action]:+.3f})"
             else:
                 label = "not tried yet"
             # the taken action is also marked in the text, because its bar is often too short to see (penalty 0)
             taken = action == actions[step]
-            bar_axis.text(bar_lengths[action] + 0.03, action, label + ("   <- taken" if taken else ""), va="center", fontsize=8,
+            # the number starts right of the bar, or right of 0 for a size below 0 (MiniGrid: a score can be slightly negative)
+            bar_axis.text(max(bar_lengths[action], 0.0) + 0.03, action, label + ("   <- taken" if taken else ""), va="center", fontsize=8,
                           color=TAKEN_COLOR if taken else "black", fontweight="bold" if taken else "normal")
         bar_axis.set_yticks(range(num_actions))
         bar_axis.set_yticklabels(action_names, fontsize=9)
@@ -112,7 +117,7 @@ def main():
         bar_axis.set_xlabel("penalty size (0 = none, 1 = the full penalty of -1)", fontsize=8)
 
     figure.suptitle(f"{args.env_id}, seed {seed}: the learned penalty in the middle of training\n"
-                    f"Under each state: the penalty size of every action, and the raw score it comes from.  "
+                    f"Under each state: the penalty size of every action.  "
                     f"Blue = the action the actor took.", fontsize=11)
     figure.tight_layout(rect=(0, 0.05, 1, 1))       # the bottom 5 % of the figure is kept free for the legend below
     if channel_names:
