@@ -109,24 +109,22 @@ This is the **original reward**. The shaped agents add their penalty to it only 
 ```
 Input (112 / 196 / 304) → Linear(64) → ReLU → Linear(256) → ReLU → Linear(num_actions)
                           latent: a compact representation of the state
-
-grids with a side above 10: one more hidden layer, with layer normalisation
-Input → Linear(64) → ReLU → Linear(256) → ReLU → Linear(256) → LayerNorm → ReLU → Linear(num_actions)
 ```
 
-The first layer has only 64 units: most values of an observation are the same in every state of a layout (walls,
-empty cells), so this layer has to keep what tells the states apart. Until 2026-12-19 the network had two hidden
-layers of 256 units; a Q-network saved before that date cannot be loaded by the current scripts. No network has a
-skip connection: until 2026-12-21 the output of the extra layer of the large grids was added to its input.
+The same network on every grid size. The first layer has only 64 units: most values of an observation are the same
+in every state of a layout (walls, empty cells), so this layer has to keep what tells the states apart. Until
+2026-12-19 the network had two hidden layers of 256 units; a Q-network saved before that date cannot be loaded by
+the current scripts. Until 2026-12-22 grids with a side above 10 got one more hidden layer (with layer
+normalisation and, until 2026-12-21, a skip connection); it was taken out before any large-grid run with it, so
+every saved network since 2026-12-19 loads.
 
 Local check on the fixed layout, seeds 1 to 3 (`plots/latent_64_check_20261219/`): with the 64-unit first layer the
 baseline reaches a goal rate of 95% at 28k / 38k / 34k steps on DoorKey 6x6 (29k / 36k / 34k before) and at 57k /
 87k / 83k on DoorKey 8x8 (61k / 76k / 78k before), and ends at 100% in all six runs; the learned-penalty agent on
 DoorKey 6x6 ends at 100%, 100% and 99.9%. On DoorKey 20x20 a step of the penalty network's turn takes 20 ms instead
-of 47 ms. The extra layer of the large grids (then still with its skip connection), switched on by hand on DoorKey
-8x8, ended slightly worse there (goal rate 99.6 to 99.8%, episodes 12 to 21% longer); the large grids themselves
-have not been run, and the extra layer without the skip connection has not been trained at all. Details in
-[TECHNICAL.md](TECHNICAL.md), section 6.
+of 47 ms. The extra layer of that date (then still with its skip connection), switched on by hand on DoorKey
+8x8, ended slightly worse there (goal rate 99.6 to 99.8%, episodes 12 to 21% longer); it never ran on the large
+grids and is gone from the code since 2026-12-22.
 
 Every hyperparameter of the DQN agents is decided in the configuration section at the top of `src/dqn_common.py`;
 this table only repeats those values.
@@ -262,7 +260,7 @@ actor    the agent that is evaluated: the reward-shaped agent with penalty(s, s'
   - Every score starts at 0.12 (`PENALTY_INITIAL_SCORE`: the bias of the output layer, whose weights start at
     zero), so every penalty starts at -0.12: a small step cost, the same for every action, which does not change
     which action is best.
-  - The penalty network has a `LayerNorm` after every layer (the Q-networks only in the extra layer of the large grids), which keeps its
+  - The penalty network has a `LayerNorm` after every layer (the Q-networks have none), which keeps its
     scores smaller (results below).
   - The objective above only sets the differences between the penalties of a state (the policy softmax does not
     change when all actions of a state get the same penalty): it lowers the penalty of an action the critic
@@ -384,11 +382,17 @@ later run. Details: [TECHNICAL.md, section 9.1](TECHNICAL.md#91-vq-vae-penalty-f
 some (Breakout uses `left` and `right`; `up`, `down` and `fire` do what `noop` does). No VQ-VAE is needed: the
 penalty network reads the stacked channels `[s, s', s - s', s' - s]` directly, with the Q-network's own layers
 (one 3×3 convolution with 16 filters, Linear(128), one output, with layer normalisation after the convolution and after the linear layer; the one-hot action is joined to the output of the convolution, and the learning rate is the Q-networks', 2.5e-4). The design is that of MiniGrid: a critic that is a baseline agent in
-its own copy of the game, a penalty between 0 and -1 per transition (a MinAtar point is worth +1; the sigmoid of each
-action's score, as on MiniGrid, so every penalty starts at -0.12), an actor on the
+its own copy of the game, a penalty per transition that is -1 times the action's score (a MinAtar point is worth +1;
+no sigmoid since 2026-12-22, as on MiniGrid: the bound term of the loss keeps the score in [0, 1], and every penalty
+starts at -0.12), an actor on the
 shaped reward with its own game and replay buffer; no penalty for the first 25% of training, then turns of 10,000
 steps until 75%, with the same training of the penalty network (without the supervised pre-training of
-2026-12-21, which only the MiniGrid agent has). `s'_a` of every action comes from a copy of the actor's game
+2026-12-21, which only the MiniGrid agent has). The revision term works on the (state, action) pairs of the actor's
+game whose action changed nothing (`s'_a = s`, found with the game copies for every action, taken or not): the
+last 10,000 of them are kept (`UNCHANGED_PAIRS_KEPT`), and every gradient step of the penalty network pulls a batch
+of them to score 1. How many such pairs a game has depends on the game: where something moves in every frame there
+are few or none, and the term is then 0 (a 12,000-step local test met none in Breakout, 28,658 in Asterix and
+10,525 in Space Invaders). `s'_a` of every action comes from a copy of the actor's game
 object (exact, since sticky actions are switched off; about 3 ms per step). The DQN settings are those of the
 MinAtar paper, with the square-root epsilon decay. In a random
 state, the share of actions whose outcome equals `noop`'s is 67% in Breakout, 87% in Freeway, 40% in Asterix, 32%
@@ -526,8 +530,7 @@ Capabilities_In_Reinforcement_Learning/
 │   ├── plot_transfer_learning.py # Transfer learning: every agent on a target layout, started from a run on another layout against started from scratch
 │   ├── plot_her.py               # Hindsight experience replay: the agents with and without hindsight goals, or the baseline with several hindsight shares
 │   ├── evaluate_goal_navigation.py   # Navigation test: the trained baseline agents are asked to walk to every free cell of the grid
-│   ├── statistical_analysis.py   # Paired Wilcoxon test: reward shaping vs baseline across seeds
-│   └── architecture_diagram.py   # Draws the architecture figure of the VQ-VAE agent
+│   └── statistical_analysis.py   # Paired Wilcoxon test: reward shaping vs baseline across seeds
 ├── .github/workflows/
 │   ├── run_experiments.yml       # Baseline vs reward shaping on both envs
 │   ├── run_learned_penalty_experiments.yml   # Baseline vs manual penalty vs learned penalty
@@ -548,7 +551,7 @@ Capabilities_In_Reinforcement_Learning/
 ├── TECHNICAL.md                  # Detailed technical reference
 ├── results/                      # Training output (CSV logs, model weights, configs); not committed
 └── plots/                        # Plots committed by the workflows, one timestamped folder per run
-    ├── architecture/             # draw.io diagrams: reward_shaping.drawio (the reward-shaped agent), learned_penalty_actor_critic.drawio (critic, penalty network, actor and their schedule), VQ-VAE_masking_architecture.drawio.xml (VQ-VAE events and the learned penalty as one workflow)
+    ├── architecture/             # draw.io diagrams: learned_penalty_actor_critic.drawio (critic, penalty network, actor and their schedule), VQ-VAE_masking_architecture.drawio.xml (VQ-VAE events and the learned penalty as one workflow)
     ├── plots_learned_penalty_<env>_<grid>_<timestamp>/
     │   ├── reward_comparison/    # Training curves (per seed & mean over seeds) + evaluation heatmaps
     │   ├── visualizing_q_values_manual_penalty/    # Q-value heatmaps: baseline vs reward shaping

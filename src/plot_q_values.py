@@ -408,13 +408,12 @@ def main():
             num_actions = env.action_space.n
             action_labels = action_names(env_id, args.action_set, num_actions)
 
-            # a run on a large grid has one more hidden layer (dqn_common.parse_args): its weights are then in the saved file
             weights_a = torch.load(models_a[seed], map_location=device, weights_only=True)
-            q_net_a = QNetwork(observation_dim, num_actions, HIDDEN_SIZE, "extra_layer.0.weight" in weights_a).to(device)
+            q_net_a = QNetwork(observation_dim, num_actions, HIDDEN_SIZE).to(device)
             q_net_a.load_state_dict(weights_a)
             q_net_a.eval()
             weights_b = torch.load(models_b[seed], map_location=device, weights_only=True)
-            q_net_b = QNetwork(observation_dim, num_actions, HIDDEN_SIZE, "extra_layer.0.weight" in weights_b).to(device)
+            q_net_b = QNetwork(observation_dim, num_actions, HIDDEN_SIZE).to(device)
             q_net_b.load_state_dict(weights_b)
             q_net_b.eval()
             # the states each agent still visits at the end of its own training (the run folder of its model)

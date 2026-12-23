@@ -141,7 +141,7 @@ def main():
 
         # ================= figure 1: the actor and the critic =================
         # two rows of panels per network (weights, activity), one column per layer
-        num_hidden_layers = 3 if config["extra_hidden_layer"] else 2        # latent, hidden layer, and the extra layer of large grids
+        num_hidden_layers = 2                                               # latent and hidden layer, on every grid size
         figure = plt.figure(figsize=(7 + 5 * num_hidden_layers, 15))
         # left: room for the names of the parts of the state, written left of the first column
         grid = figure.add_gridspec(4, num_hidden_layers + 1, width_ratios=[1.0] + [2.0] * (num_hidden_layers - 1) + [0.6],
@@ -150,7 +150,7 @@ def main():
         for network_number, (network_name, weights_file) in enumerate([("Actor", "q_net.pt"), ("Critic", "critic_net.pt")]):
             saved_weights = torch.load(run_dir / weights_file, map_location="cpu", weights_only=True)
             num_actions = saved_weights["output_layer.weight"].shape[0]
-            q_net = QNetwork(observation_dim, num_actions, HIDDEN_SIZE, config["extra_hidden_layer"])
+            q_net = QNetwork(observation_dim, num_actions, HIDDEN_SIZE)
             q_net.load_state_dict(saved_weights)
             with torch.no_grad():
                 # the output of each layer for every state, after its ReLU (0 or above): (states, units of the layer)
@@ -159,8 +159,6 @@ def main():
                 # (name, weights (units, inputs), outputs (states, units)) of every layer that has a ReLU
                 layers = [("latent", q_net.state_encoder[0].weight.numpy(), latent_outputs.numpy()),
                           ("hidden layer", q_net.hidden_layer[0].weight.numpy(), hidden_outputs.numpy())]
-                if q_net.extra_layer is not None:
-                    layers.append(("extra layer", q_net.extra_layer[0].weight.numpy(), q_net.extra_layer(hidden_outputs).numpy()))
                 output_weights = q_net.output_layer.weight.numpy()            # (num_actions, hidden_size)
 
             for column, (layer_name, weights, outputs) in enumerate(layers):

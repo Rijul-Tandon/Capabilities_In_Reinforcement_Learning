@@ -123,8 +123,7 @@ def plot_evaluation(env_id, seed, epsilon, agents, num_episodes, action_set, plo
             continue
 
         saved_weights = torch.load(model_path, map_location=device)
-        # a run on a large grid has one more hidden layer (dqn_common.parse_args): its weights are then in the saved file
-        q_net = QNetwork(observation_dim, num_actions, HIDDEN_SIZE, "extra_layer.0.weight" in saved_weights).to(device)
+        q_net = QNetwork(observation_dim, num_actions, HIDDEN_SIZE).to(device)
         q_net.load_state_dict(saved_weights)
         q_net.eval()
         visit_counts, state_action_counts = evaluate_agent(env, q_net, num_episodes, seed, epsilon, device)

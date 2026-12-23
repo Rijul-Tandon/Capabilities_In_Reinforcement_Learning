@@ -23,7 +23,7 @@ for run_parent in sys.argv[2:]:
         table = dqn_common.TransitionTable.load(run_dir / "transition_table.npz", num_actions)
         penalty_net = dqn_common.TransitionPenaltyNetwork(states.shape[1], num_actions, dqn_common.HIDDEN_SIZE)
         penalty_net.load_state_dict(penalty_weights)
-        critic = dqn_common.QNetwork(states.shape[1], num_actions, dqn_common.HIDDEN_SIZE, config["extra_hidden_layer"])
+        critic = dqn_common.QNetwork(states.shape[1], num_actions, dqn_common.HIDDEN_SIZE)
         critic.load_state_dict(torch.load(run_dir / "critic_net.pt", map_location="cpu", weights_only=True))
 
         next_states, known = table.next_observations(states)                    # (states, num_actions, observation_dim), (states, num_actions)

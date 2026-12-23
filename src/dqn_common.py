@@ -188,22 +188,18 @@ def parse_args(default_exp_name):
         grid_total_timesteps = 2_000_000
         args.exploration_fraction = 0.80        # epsilon decays over this fraction of training
         args.end_epsilon = 0.1                  # epsilon stays at this value after the decay
-        args.extra_hidden_layer = True          # every Q-network gets one more hidden layer (QNetwork)
     elif grid_side > 8:                         # 10x10
         grid_total_timesteps = 1_000_000
         args.exploration_fraction = 0.80
         args.end_epsilon = 0.1
-        args.extra_hidden_layer = False
     elif grid_side > 6:                         # 8x8
         grid_total_timesteps = 500_000
         args.exploration_fraction = 0.50
         args.end_epsilon = 0.01
-        args.extra_hidden_layer = False
     else:                                       # 6x6 and smaller, and environments without a size in their id
         grid_total_timesteps = 2000_00
         args.exploration_fraction = 0.50
         args.end_epsilon = 0.01
-        args.extra_hidden_layer = False
     if args.total_timesteps is None:
         args.total_timesteps = grid_total_timesteps
     return args
@@ -388,27 +384,20 @@ def update_key_door_flags(env, has_picked_key, has_opened_door):
 class QNetwork(nn.Module):
     """MLP that maps an observation to one Q-value per action: (batch, observation_dim) -> (batch, num_actions)."""
 
-    def __init__(self, observation_dim, num_actions, hidden_size, extra_hidden_layer):
+    def __init__(self, observation_dim, num_actions, hidden_size):
         super().__init__()
         # First layer: only LATENT_SIZE units (configuration section).  Most values of an observation are the same in
         # every state of a layout (walls, empty cells), so the layer has to keep what tells the states apart: its
         # output is the compact representation of the state, the latent.
         self.state_encoder = nn.Sequential(nn.Linear(observation_dim, LATENT_SIZE), nn.ReLU())
         self.hidden_layer = nn.Sequential(nn.Linear(LATENT_SIZE, hidden_size), nn.ReLU())
-        # Large grids only (extra_hidden_layer, decided in parse_args): one more hidden layer.  Layer normalisation
-        # shifts and scales its hidden_size values to mean 0 and standard deviation 1 for each input on its own, so
-        # they cannot all fall below 0, where the ReLU gives 0 and passes no gradient.  (Until 2026-12-21 its output
-        # was added to its input, a skip connection; no network has one any more.)
-        self.extra_layer = None
-        # if extra_hidden_layer:
-        #     self.extra_layer = nn.Sequential(nn.Linear(hidden_size, hidden_size), nn.LayerNorm(hidden_size), nn.ReLU())
+        # The same network on every grid size.  (Until 2026-12-22 large grids got one more hidden layer here, with
+        # layer normalisation and, until 2026-12-21, a skip connection.)
         self.output_layer = nn.Linear(hidden_size, num_actions)
 
     def forward(self, observations):
         latent = self.state_encoder(observations.float())           # (batch, LATENT_SIZE)
         hidden = self.hidden_layer(latent)                          # (batch, hidden_size)
-        if self.extra_layer is not None:
-            hidden = self.extra_layer(hidden)                       # (batch, hidden_size)
         return self.output_layer(hidden)                            # (batch, num_actions)
 
 
@@ -781,8 +770,8 @@ def train(args, double_dqn, penalty_type):
     # ---- networks ----
     # q_net is trained and chooses the actions; target_net is a periodically refreshed copy that provides the TD targets.
     # (For the learned penalty q_net, target_net and replay_buffer are the ACTOR's; the critic is created below.)
-    q_net = QNetwork(observation_dim, num_actions, HIDDEN_SIZE, args.extra_hidden_layer).to(device)
-    target_net = QNetwork(observation_dim, num_actions, HIDDEN_SIZE, args.extra_hidden_layer).to(device)
+    q_net = QNetwork(observation_dim, num_actions, HIDDEN_SIZE).to(device)
+    target_net = QNetwork(observation_dim, num_actions, HIDDEN_SIZE).to(device)
     learning_starts = LEARNING_STARTS
     start_epsilon = START_EPSILON
     if args.load_model:
@@ -804,8 +793,8 @@ def train(args, double_dqn, penalty_type):
         critic_env = make_env(args.env_id, args.seed, args.action_set, args.max_steps)
         critic_env.action_space.seed(args.seed + 1)     # another seed than the actor's, or its random actions would repeat the actor's one for one
         critic_observation, _ = critic_env.reset(seed=args.seed)        # the same first map as the actor's
-        critic_net = QNetwork(observation_dim, num_actions, HIDDEN_SIZE, args.extra_hidden_layer).to(device)
-        critic_target_net = QNetwork(observation_dim, num_actions, HIDDEN_SIZE, args.extra_hidden_layer).to(device)
+        critic_net = QNetwork(observation_dim, num_actions, HIDDEN_SIZE).to(device)
+        critic_target_net = QNetwork(observation_dim, num_actions, HIDDEN_SIZE).to(device)
         critic_target_net.load_state_dict(critic_net.state_dict())
         critic_optimizer = torch.optim.Adam(critic_net.parameters(), lr=LEARNING_RATE)
         critic_buffer = ReplayBuffer(BUFFER_SIZE, observation_shape, device, grid_width, grid_height)      # the critic's own transitions, original reward
